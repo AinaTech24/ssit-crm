@@ -10,6 +10,8 @@ import { AttendanceTable } from "@/components/attendance/AttendanceTable";
 import { AttendanceToolbar } from "@/components/attendance/AttendanceToolbar";
 import { ATTENDANCE_STATUS_LABELS, computeAttendanceFlags } from "@/lib/attendance/policy";
 import { loadAttendancePolicy } from "@/lib/attendance/settings";
+import { clockButtonsOff } from "@/lib/integrations/etimeoffice";
+import { istDay } from "@/lib/dates/ist";
 import { resolveDataScope, dataScopeSqlViaOwnerBranch } from "@/lib/auth/data-scope";
 
 const PAGE_SIZE = 50;
@@ -32,7 +34,10 @@ export default async function AttendancePage({
   const page = Math.max(1, Number(sp.page) || 1);
   const offset = (page - 1) * PAGE_SIZE;
 
+  // "Today" is the Indian calendar day (the database clock is on UTC).
+  const todayIst = istDay();
   const data = await withTenant(session.tenantId, async (tx) => {
+    const punchesFromMachine = await clockButtonsOff(tx, session.tenantId);
     const policy = await loadAttendancePolicy(tx, session.tenantId);
     // Whose attendance this session may see: the same wall as clients and
     // leads. A sub-branch head reads their own sub-branch's people, an RM only
@@ -52,9 +57,9 @@ export default async function AttendancePage({
     if (q) conds.push(sql`u.name ILIKE ${`%${q}%`}`);
     if (statusFilter.length) conds.push(sql`a.status IN (${sql.join(statusFilter.map((v) => sql`${v}`), sql`, `)})`);
     const dr = dateRangeCond(sp, "date", "a.attendance_date");
-    if (todayOnly) conds.push(sql`a.attendance_date = current_date`);
+    if (todayOnly) conds.push(sql`a.attendance_date = ${todayIst}::date`);
     else if (dr) conds.push(dr);
-    else conds.push(sql`a.attendance_date >= current_date - interval '30 days'`);
+    else conds.push(sql`a.attendance_date >= ${todayIst}::date - 30`);
     const whereSql = sql`WHERE ${sql.join(conds, sql` AND `)}`;
 
     const totalRow = await tx.execute(sql`
@@ -86,20 +91,20 @@ export default async function AttendancePage({
 
     const stats = await tx.execute(sql`
       SELECT
-        COUNT(*) FILTER (WHERE attendance_date = current_date AND status = 'present')::int AS present_today,
-        COUNT(*) FILTER (WHERE attendance_date = current_date AND status = 'absent')::int AS absent_today,
-        COUNT(*) FILTER (WHERE attendance_date = current_date AND status = 'on_leave')::int AS on_leave_today,
+        COUNT(*) FILTER (WHERE attendance_date = ${todayIst}::date AND status = 'present')::int AS present_today,
+        COUNT(*) FILTER (WHERE attendance_date = ${todayIst}::date AND status = 'absent')::int AS absent_today,
+        COUNT(*) FILTER (WHERE attendance_date = ${todayIst}::date AND status = 'on_leave')::int AS on_leave_today,
         (SELECT COUNT(*)::int FROM users u2 WHERE u2.tenant_id = ${session.tenantId}::uuid AND u2.status = 'active' AND ${peopleInScope}) AS active_employees
       FROM attendance a WHERE a.tenant_id = ${session.tenantId}::uuid AND ${walled}
     `);
 
     const myToday = await tx.execute(sql`
       SELECT clock_in_at, clock_out_at, total_minutes, punches, status FROM attendance
-      WHERE tenant_id = ${session.tenantId}::uuid AND employee_user_id = ${session.userId}::uuid AND attendance_date = current_date
+      WHERE tenant_id = ${session.tenantId}::uuid AND employee_user_id = ${session.userId}::uuid AND attendance_date = ${todayIst}::date
       LIMIT 1
     `);
 
-    return { rows, total, stats: stats.rows[0] as any, myToday: (myToday.rows[0] as any) ?? null };
+    return { rows, total, stats: stats.rows[0] as any, myToday: (myToday.rows[0] as any) ?? null, punchesFromMachine };
   });
 
   const s = data.stats;
@@ -145,7 +150,7 @@ export default async function AttendancePage({
         </div>
       </div>
 
-      <ClockWidget today={data.myToday} />
+      <ClockWidget readOnly={data.punchesFromMachine} today={data.myToday} />
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Stat icon={CheckCircle2} label="Present today" value={`${s.present_today ?? 0} / ${s.active_employees ?? 0}`} tone="emerald" />

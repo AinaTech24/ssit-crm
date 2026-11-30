@@ -19,7 +19,7 @@ function hhmm(iso: string | null): string {
   return new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
 }
 
-export function ClockWidget({ today }: { today: Today }) {
+export function ClockWidget({ today, readOnly = false }: { today: Today; /** Attendance comes from eTimeOffice. */ readOnly?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const sessions = punchesOf(today);
@@ -63,13 +63,14 @@ export function ClockWidget({ today }: { today: Today }) {
           {today?.total_minutes != null && <span className="text-muted-foreground">Worked <b className="text-foreground">{fmtMinutes(today.total_minutes)}</b></span>}
         </div>
         <div className="flex items-center gap-2">
-          {!running && (
+          {readOnly && <span className="text-xs text-muted-foreground">Punch times come from eTimeOffice</span>}
+          {!readOnly && !running && (
             <button onClick={() => punch("in")} disabled={busy} className="btn-primary text-sm inline-flex items-center gap-1">
               {busy ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" />}
               {sessions.length ? "Clock in again" : "Clock in"}
             </button>
           )}
-          {running && (
+          {!readOnly && running && (
             <button onClick={() => punch("out")} disabled={busy} className="btn-accent text-sm inline-flex items-center gap-1">
               {busy ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />} Clock out
             </button>

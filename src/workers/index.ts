@@ -18,6 +18,7 @@ import { startScheduledCommsWorker } from "./scheduled-comms";
 import { startReportSchedulerWorker } from "./report-scheduler";
 import { startTaskReminderScannerWorker } from "./task-reminder-scanner";
 import { startDhandhoReminderWorker } from "./dhandho-reminder";
+import { startEtimeofficeSyncWorker } from "./etimeoffice-sync";
 import { startVartifyTemplateSyncWorker } from "./vartify-template-sync";
 import { startCampaignDispatcherWorker } from "./campaign-dispatcher";
 import { startImapPollerWorker } from "./imap-poller";
@@ -124,6 +125,8 @@ if (groups.includes("sched")) {
   stops.push(startTaskReminderScannerWorker());
   // Dhandho: "today's speaker" reminder to the whole team (pop-up + email).
   stops.push(startDhandhoReminderWorker());
+  // Attendance punch times from eTimeOffice, for the firms that connected it.
+  stops.push(startEtimeofficeSyncWorker());
 }
 if (groups.includes("wa_sync")) stops.push(startVartifyTemplateSyncWorker());
 if (groups.includes("mail")) {

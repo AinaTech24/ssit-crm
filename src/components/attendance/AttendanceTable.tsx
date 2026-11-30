@@ -11,11 +11,13 @@ import { useToast } from "@/components/ui/Toast";
 
 const STATUSES = ["present", "absent", "half_day", "week_off", "holiday", "on_leave"] as const;
 
-const SOURCE_LABEL: Record<string, string> = { manual: "Manual", clock: "Clocked", auto: "Auto" };
+const SOURCE_LABEL: Record<string, string> = { manual: "Manual", clock: "Clocked", auto: "Auto", etimeoffice: "eTimeOffice", device: "Machine" };
 const SOURCE_TONE: Record<string, string> = {
   manual: "bg-slate-100 text-slate-600 dark:bg-slate-500/15 dark:text-slate-300",
   clock: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
   auto: "bg-slate-50 text-slate-400 dark:bg-slate-500/10 dark:text-slate-400",
+  etimeoffice: "bg-secondary text-foreground",
+  device: "bg-secondary text-foreground",
 };
 
 export type AttRow = {

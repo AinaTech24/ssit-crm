@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Activity, HardDrive, CalendarCheck, Building2, Database, Users, CreditCard, MessageCircle, Mail, Webhook, ShieldCheck, Workflow, KeyRound, Palette, UserCircle, GitBranch, Target, Network, BellRing, ClipboardCheck, SlidersHorizontal } from "lucide-react";
+import { Activity, HardDrive, Fingerprint, CalendarCheck, Building2, Database, Users, CreditCard, MessageCircle, Mail, Webhook, ShieldCheck, Workflow, KeyRound, Palette, UserCircle, GitBranch, Target, Network, BellRing, ClipboardCheck, SlidersHorizontal } from "lucide-react";
 
 const SECTIONS = [
   {
@@ -28,6 +28,13 @@ const SECTIONS = [
     title: "Google Drive",
     desc: "Connect the firm's Google account so uploaded videos are copied to Drive, month by month.",
     href: "/dashboard/settings/google-drive",
+    group: "Workspace",
+  },
+  {
+    icon: Fingerprint,
+    title: "eTimeOffice attendance",
+    desc: "Bring punch in and punch out times from eTimeOffice into CRM Attendance.",
+    href: "/dashboard/settings/etimeoffice",
     group: "Workspace",
   },
   {

@@ -17,6 +17,8 @@ import { withTenant } from "@/db/client";
 import { requireSession } from "@/lib/auth/session";
 import { can } from "@/lib/auth/rbac";
 import { isClockedIn, punchesOf, summarise } from "@/lib/attendance/punches";
+import { clockButtonsOff } from "@/lib/integrations/etimeoffice";
+import { istDay } from "@/lib/dates/ist";
 
 export const dynamic = "force-dynamic";
 
@@ -43,14 +45,19 @@ export async function POST(req: NextRequest) {
     const lng = parse.data.lng ?? null;
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || null;
 
+    // The Indian calendar day: the database clock is on UTC, which filed an early-morning punch under yesterday.
+    const today = istDay();
     const result = await withTenant(session.tenantId, async (tx) => {
+      if (await clockButtonsOff(tx, session.tenantId)) {
+        return { error: "Attendance is taken from eTimeOffice. Please punch there." };
+      }
       // The day can hold several sessions (back from lunch, another visit…), so
       // punching in again after clocking out opens a NEW session rather than
       // being ignored. The row's in/out/total columns summarise all of them.
       const cur = await tx.execute(sql`
         SELECT punches, clock_in_at, clock_out_at FROM attendance
          WHERE tenant_id = ${session.tenantId}::uuid AND employee_user_id = ${employeeUserId}::uuid
-           AND attendance_date = current_date
+           AND attendance_date = ${today}::date
          FOR UPDATE
       `);
       const punches = punchesOf(cur.rows[0]);
@@ -65,7 +72,7 @@ export async function POST(req: NextRequest) {
       const r = await tx.execute(sql`
         INSERT INTO attendance (tenant_id, employee_user_id, attendance_date, status, punches, clock_in_at, clock_out_at, total_minutes,
                                 clock_in_lat, clock_in_lng, clock_in_ip, clock_out_lat, clock_out_lng, clock_out_ip, source)
-        VALUES (${session.tenantId}::uuid, ${employeeUserId}::uuid, current_date, 'present', ${JSON.stringify(punches)}::jsonb,
+        VALUES (${session.tenantId}::uuid, ${employeeUserId}::uuid, ${today}::date, 'present', ${JSON.stringify(punches)}::jsonb,
                 ${s.clockInAt}::timestamptz, ${s.clockOutAt}::timestamptz, ${s.totalMinutes},
                 ${action === "in" ? lat : null}, ${action === "in" ? lng : null}, ${action === "in" ? ip : null},
                 ${action === "out" ? lat : null}, ${action === "out" ? lng : null}, ${action === "out" ? ip : null}, 'clock')

@@ -1,0 +1,210 @@
+/**
+ * eTimeOffice (TeamOffice) attendance - the firm's punching system feeds CRM Attendance.
+ *
+ * One firm-wide connection, stored encrypted in tenant_integrations (provider "etimeoffice"). The worker
+ * asks eTimeOffice for in/out times every few minutes and writes them onto the day's attendance row.
+ * It only reads from eTimeOffice; nothing is sent back to it.
+ *
+ * Which entry wins on the CRM side: a time from eTimeOffice replaces the automatic daily entry and the
+ * CRM's own clock-in buttons; an entry someone set by hand (source "manual", which includes approved
+ * corrections) is never overwritten.
+ */
+
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { withTenant, type Tx } from "@/db/client";
+import { tenantIntegrations } from "@/db/schema/tenant_integrations";
+import { decrypt, encrypt } from "@/lib/crypto";
+import { istDay } from "@/lib/dates/ist";
+import { codeKey, etimeAuthHeader, parseInOut, resolveUser, suggestUser, type CrmPerson, type EtimeDay } from "./etimeoffice-parse";
+
+const BASE_URL = "https://api.etimeoffice.com/api";
+export const ETIME_MAX_DAYS = 31;
+
+export interface EtimeConfig {
+  corporateId: string;
+  username: string;
+  password: string;
+  /** Employee code (see codeKey) -> CRM user id, or "" to ignore that code. */
+  map: Record<string, string>;
+  /** Switch off the CRM's own Clock in / Clock out, so eTimeOffice is the one source. */
+  hideClockButtons: boolean;
+  /** Employees seen in the latest answers, for the matching table. */
+  employees?: Array<{ code: string; name: string }>;
+  lastSyncAt?: string;
+  lastError?: string | null;
+}
+
+const row = (tenantId: string) =>
+  and(eq(tenantIntegrations.tenantId, tenantId), isNull(tenantIntegrations.userId), eq(tenantIntegrations.provider, "etimeoffice"));
+
+export async function getEtimeConfig(tx: Tx, tenantId: string): Promise<EtimeConfig | null> {
+  const [r] = await tx.select().from(tenantIntegrations).where(and(row(tenantId), eq(tenantIntegrations.isActive, true))).limit(1);
+  if (!r) return null;
+  try {
+    return JSON.parse(decrypt(r.encryptedConfig)) as EtimeConfig;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveEtimeConfig(tx: Tx, tenantId: string, config: EtimeConfig): Promise<void> {
+  const encryptedConfig = encrypt(JSON.stringify(config));
+  const [existing] = await tx.select({ id: tenantIntegrations.id }).from(tenantIntegrations).where(row(tenantId)).limit(1);
+  if (existing) {
+    await tx.update(tenantIntegrations).set({ encryptedConfig, isActive: true, updatedAt: new Date() }).where(eq(tenantIntegrations.id, existing.id));
+    return;
+  }
+  await tx.insert(tenantIntegrations).values({ tenantId, userId: null, provider: "etimeoffice", encryptedConfig, isActive: true });
+}
+
+export async function disconnectEtime(tx: Tx, tenantId: string): Promise<void> {
+  await tx.update(tenantIntegrations).set({ isActive: false, updatedAt: new Date() }).where(row(tenantId));
+}
+
+/** True when attendance comes only from eTimeOffice. Never breaks a page: unreadable means no. */
+export async function clockButtonsOff(tx: Tx, tenantId: string): Promise<boolean> {
+  return !!(await getEtimeConfig(tx, tenantId))?.hideClockButtons;
+}
+
+const dmy = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
+
+/** In/out times for a range of days ("YYYY-MM-DD"), straight from eTimeOffice. */
+export async function fetchInOut(cfg: Pick<EtimeConfig, "corporateId" | "username" | "password">, from: string, to: string): Promise<EtimeDay[]> {
+  const url = `${BASE_URL}/DownloadInOutPunchData?Empcode=ALL&FromDate=${dmy(from)}&ToDate=${dmy(to)}`;
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: { authorization: etimeAuthHeader(cfg), accept: "application/json" }, signal: AbortSignal.timeout(25_000), cache: "no-store" });
+  } catch {
+    throw new Error("Could not reach eTimeOffice. Try again in a few minutes.");
+  }
+  if (!res.ok) {
+    // Their server answers a sign-in it does not accept with 401 or a bare 500.
+    throw new Error(`eTimeOffice refused the request (HTTP ${res.status}). Check the Corporate ID, username and password.`);
+  }
+  const body = (await res.json().catch(() => null)) as { Error?: boolean; Msg?: string; InOutPunchData?: unknown } | null;
+  if (!body) throw new Error("eTimeOffice sent an answer the CRM could not read.");
+  if (body.Error !== false) throw new Error(`eTimeOffice: ${body.Msg || "the request was not accepted"}`);
+  return parseInOut(body);
+}
+
+export async function loadPeople(tx: Tx, tenantId: string): Promise<CrmPerson[]> {
+  const r = await tx.execute(sql`
+    SELECT id, name, employee_code FROM users WHERE tenant_id = ${tenantId}::uuid AND status = 'active' ORDER BY name
+  `);
+  return (r.rows as Array<{ id: string; name: string | null; employee_code: string | null }>).map((u) => ({
+    id: String(u.id),
+    name: u.name ?? "",
+    employeeCode: u.employee_code,
+  }));
+}
+
+export type SyncResult = {
+  /** Records with a punch that belong to a matched user. */
+  matched: number;
+  /** Attendance rows added or changed. */
+  updated: number;
+  /** Codes with a punch that no CRM user is matched to. */
+  unmatched: Array<{ code: string; name: string }>;
+};
+
+async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: EtimeDay[]): Promise<SyncResult> {
+  const people = await loadPeople(tx, tenantId);
+  const unmatched = new Map<string, { code: string; name: string }>();
+  let matched = 0;
+  let updated = 0;
+  for (const d of days) {
+    // No punch: leave the day to the CRM's own absent / leave / holiday entry.
+    if (!d.inAt) continue;
+    const userId = resolveUser(d.code, cfg.map, people);
+    if (!userId) {
+      if (cfg.map[codeKey(d.code)] !== "") unmatched.set(d.code, { code: d.code, name: d.name });
+      continue;
+    }
+    matched++;
+    const punches = JSON.stringify([{ in: d.inAt, out: d.outAt }]);
+    const r = await tx.execute(sql`
+      INSERT INTO attendance (tenant_id, employee_user_id, attendance_date, status, punches, clock_in_at, clock_out_at, total_minutes, source)
+      VALUES (${tenantId}::uuid, ${userId}::uuid, ${d.day}::date, 'present', ${punches}::jsonb,
+              ${d.inAt}::timestamptz, ${d.outAt}::timestamptz, ${d.workMinutes}, 'etimeoffice')
+      ON CONFLICT (tenant_id, employee_user_id, attendance_date) DO UPDATE SET
+        status = 'present',
+        punches = EXCLUDED.punches,
+        clock_in_at = EXCLUDED.clock_in_at,
+        clock_out_at = EXCLUDED.clock_out_at,
+        total_minutes = EXCLUDED.total_minutes,
+        source = 'etimeoffice',
+        updated_at = now()
+      WHERE attendance.source <> 'manual'
+        AND (attendance.source <> 'etimeoffice'
+             OR attendance.clock_in_at IS DISTINCT FROM EXCLUDED.clock_in_at
+             OR attendance.clock_out_at IS DISTINCT FROM EXCLUDED.clock_out_at
+             OR attendance.total_minutes IS DISTINCT FROM EXCLUDED.total_minutes)
+      RETURNING id
+    `);
+    updated += r.rows.length;
+  }
+  return { matched, updated, unmatched: [...unmatched.values()] };
+}
+
+/**
+ * Fetch and store a range of days (default: yesterday and today, so a late out punch or a machine that
+ * uploads late is still picked up). The network call is made outside any database transaction.
+ */
+export async function syncEtimeoffice(tenantId: string, from?: string, to?: string): Promise<SyncResult> {
+  const today = istDay();
+  const start = from ?? istDay(new Date(Date.now() - 86_400_000));
+  const end = to ?? today;
+  const cfg = await withTenant(tenantId, (tx) => getEtimeConfig(tx, tenantId));
+  if (!cfg) throw new Error("eTimeOffice is not connected.");
+
+  let days: EtimeDay[];
+  try {
+    days = await fetchInOut(cfg, start, end);
+  } catch (err) {
+    await withTenant(tenantId, async (tx) => {
+      const latest = await getEtimeConfig(tx, tenantId);
+      if (latest) await saveEtimeConfig(tx, tenantId, { ...latest, lastError: (err as Error).message });
+    });
+    throw err;
+  }
+
+  return withTenant(tenantId, async (tx) => {
+    // Read again: the matching may have been changed while eTimeOffice was answering.
+    const latest = (await getEtimeConfig(tx, tenantId)) ?? cfg;
+    const result = await applyDays(tx, tenantId, latest, days);
+    const seen = new Map((latest.employees ?? []).map((e) => [e.code, e]));
+    for (const d of days) seen.set(d.code, { code: d.code, name: d.name });
+    await saveEtimeConfig(tx, tenantId, {
+      ...latest,
+      employees: [...seen.values()].sort((a, b) => a.code.localeCompare(b.code)),
+      lastSyncAt: new Date().toISOString(),
+      lastError: null,
+    });
+    return result;
+  });
+}
+
+/** What the settings screen may show - never the password. */
+export async function etimeStatusView(tx: Tx, tenantId: string) {
+  const cfg = await getEtimeConfig(tx, tenantId);
+  if (!cfg) return { connected: false as const };
+  const people = await loadPeople(tx, tenantId);
+  return {
+    connected: true as const,
+    corporateId: cfg.corporateId,
+    username: cfg.username,
+    hideClockButtons: cfg.hideClockButtons,
+    lastSyncAt: cfg.lastSyncAt ?? null,
+    lastError: cfg.lastError ?? null,
+    users: people.map((p) => ({ id: p.id, name: p.name })),
+    employees: (cfg.employees ?? []).map((e) => {
+      const userId = resolveUser(e.code, cfg.map, people);
+      return {
+        ...e,
+        userId,
+        ignored: cfg.map[codeKey(e.code)] === "",
+        suggestedUserId: userId ? null : suggestUser(e.name, people),
+      };
+    }),
+  };
+}
