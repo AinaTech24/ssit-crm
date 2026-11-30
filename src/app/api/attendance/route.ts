@@ -98,6 +98,8 @@ export async function POST(req: NextRequest) {
           clock_in_at = COALESCE(EXCLUDED.clock_in_at, attendance.clock_in_at),
           clock_out_at = COALESCE(EXCLUDED.clock_out_at, attendance.clock_out_at),
           total_minutes = COALESCE(EXCLUDED.total_minutes, attendance.total_minutes),
+          -- a hand correction: automatic sources (eTimeOffice) must leave this day alone from now on
+          source = 'manual',
           updated_at = now()
       `);
       await recordAudit(tx, {
