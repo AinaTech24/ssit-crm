@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { codeKey, etimeAuthHeader, parseInOut, resolveUser, suggestUser } from "@/lib/integrations/etimeoffice-parse";
+import { catchUpFrom, codeKey, etimeAuthHeader, parseInOut, resolveUser, suggestUser } from "@/lib/integrations/etimeoffice-parse";
 
 const record = (over: Record<string, string>) => ({
   Empcode: "0001", Name: "TEST ONE", DateString: "30/11/2026", INTime: "--:--", OUTTime: "--:--", WorkTime: "00:00", Status: "A", ...over,
@@ -34,6 +34,17 @@ describe("eTimeOffice in/out answers", () => {
   it("signs in with the four-part Basic header", () => {
     const header = etimeAuthHeader({ corporateId: "FIRM", username: "user", password: "p:w" });
     expect(Buffer.from(header.replace("Basic ", ""), "base64").toString()).toBe("FIRM:user:p:w:True");
+  });
+});
+
+describe("which days an ordinary fetch asks for", () => {
+  it("is yesterday and today while it runs every day, including across a month end", () => {
+    expect(catchUpFrom("2026-12-01", "2026-12-01", 31)).toBe("2026-11-30");
+    expect(catchUpFrom("2026-12-01", undefined, 31)).toBe("2026-11-30");
+  });
+  it("reaches back after an outage, but not beyond the limit", () => {
+    expect(catchUpFrom("2026-12-10", "2026-12-05", 31)).toBe("2026-12-04");
+    expect(catchUpFrom("2027-03-01", "2026-12-05", 31)).toBe("2027-01-30");
   });
 });
 

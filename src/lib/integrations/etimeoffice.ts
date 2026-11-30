@@ -15,7 +15,7 @@ import { withTenant, type Tx } from "@/db/client";
 import { tenantIntegrations } from "@/db/schema/tenant_integrations";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { istDay } from "@/lib/dates/ist";
-import { codeKey, etimeAuthHeader, parseInOut, resolveUser, suggestUser, type CrmPerson, type EtimeDay } from "./etimeoffice-parse";
+import { catchUpFrom, codeKey, etimeAuthHeader, parseInOut, resolveUser, suggestUser, type CrmPerson, type EtimeDay } from "./etimeoffice-parse";
 
 const BASE_URL = "https://api.etimeoffice.com/api";
 export const ETIME_MAX_DAYS = 31;
@@ -31,6 +31,8 @@ export interface EtimeConfig {
   /** Employees seen in the latest answers, for the matching table. */
   employees?: Array<{ code: string; name: string }>;
   lastSyncAt?: string;
+  /** The latest day an ordinary fetch has reached; the next one starts from here. */
+  coveredTo?: string;
   lastError?: string | null;
 }
 
@@ -148,14 +150,15 @@ async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: Etime
 
 /**
  * Fetch and store a range of days (default: yesterday and today, so a late out punch or a machine that
- * uploads late is still picked up). The network call is made outside any database transaction.
+ * uploads late is still picked up; after an outage it reaches back to the last day brought in). The network call is made outside any database transaction.
  */
 export async function syncEtimeoffice(tenantId: string, from?: string, to?: string): Promise<SyncResult> {
   const today = istDay();
-  const start = from ?? istDay(new Date(Date.now() - 86_400_000));
-  const end = to ?? today;
   const cfg = await withTenant(tenantId, (tx) => getEtimeConfig(tx, tenantId));
   if (!cfg) throw new Error("eTimeOffice is not connected.");
+  const ordinary = !from && !to;
+  const start = from ?? catchUpFrom(today, cfg.coveredTo, ETIME_MAX_DAYS);
+  const end = to ?? today;
 
   let days: EtimeDay[];
   try {
@@ -178,6 +181,8 @@ export async function syncEtimeoffice(tenantId: string, from?: string, to?: stri
       ...latest,
       employees: [...seen.values()].sort((a, b) => a.code.localeCompare(b.code)),
       lastSyncAt: new Date().toISOString(),
+      // A hand-picked range says nothing about the days between it and today.
+      ...(ordinary ? { coveredTo: today } : {}),
       lastError: null,
     });
     return result;

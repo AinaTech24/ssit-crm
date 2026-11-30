@@ -78,6 +78,7 @@ export async function PUT(req: NextRequest) {
         hideClockButtons: parsed.data.hideClockButtons,
         employees: employees.length ? employees : old?.employees,
         lastSyncAt: old?.lastSyncAt,
+        coveredTo: old?.coveredTo,
         lastError: null,
       });
       await recordAudit(tx, {

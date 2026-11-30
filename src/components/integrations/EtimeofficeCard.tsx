@@ -205,8 +205,8 @@ export function EtimeofficeCard() {
             <div>
               <h2 className="font-semibold">3. Attendance</h2>
               <p className="text-xs text-muted-foreground">
-                Fetched automatically every 5 minutes (yesterday and today). To bring in earlier days, choose up to 31 days. Entries corrected by hand are
-                left as they are.
+                Fetched automatically every 5 minutes, every day. If it could not run for a while, it catches up on the missed days (up to 31). To bring in
+                earlier days, choose a range. Entries corrected by hand are left as they are.
               </p>
             </div>
             <div className="flex items-end gap-2 flex-wrap">

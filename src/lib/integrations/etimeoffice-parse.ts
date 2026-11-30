@@ -69,6 +69,20 @@ export function etimeAuthHeader(c: { corporateId: string; username: string; pass
   return `Basic ${Buffer.from(`${c.corporateId}:${c.username}:${c.password}:True`, "utf8").toString("base64")}`;
 }
 
+/**
+ * Where an ordinary fetch starts: yesterday - or further back, to the last day already brought in, when the
+ * CRM or eTimeOffice was out of reach for a while. Never more than `maxDays` days including today.
+ */
+export function catchUpFrom(today: string, coveredTo: string | undefined, maxDays: number): string {
+  const back = (n: number) => new Date(Date.parse(`${today}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+  const yesterday = back(1);
+  if (!coveredTo || coveredTo >= today) return yesterday;
+  // one day before the last covered one, whose out punches may have arrived afterwards
+  const from = new Date(Date.parse(`${coveredTo}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const earliest = back(maxDays - 1);
+  return from < earliest ? earliest : from < yesterday ? from : yesterday;
+}
+
 /** "0007", "7" and " 7 " are the same employee code. */
 export function codeKey(code: string | null | undefined): string {
   const s = String(code ?? "").trim().toLowerCase();
