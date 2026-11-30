@@ -8,7 +8,14 @@ import {
   ATTENDANCE_STATUS_LABELS,
   ATTENDANCE_STATUS_TONE,
   ATTENDANCE_STATUS_SHORT,
+  computeAttendanceFlags,
+  fmtMinutes,
+  minutesBetween,
+  type AttendancePolicy,
 } from "@/lib/attendance/policy";
+import { loadAttendancePolicy } from "@/lib/attendance/settings";
+import { punchesOf } from "@/lib/attendance/punches";
+import { istDay } from "@/lib/dates/ist";
 import { AttendanceEmployeeSelect } from "@/components/attendance/AttendanceEmployeeSelect";
 
 export const dynamic = "force-dynamic";
@@ -43,8 +50,30 @@ type DayRow = {
   clock_in_at: string | null;
   clock_out_at: string | null;
   total_minutes: number | null;
+  punches: unknown;
+  source: string | null;
   note: string | null;
 };
+
+const SOURCE_NAME: Record<string, string> = {
+  etimeoffice: "eTimeOffice",
+  manual: "Marked by hand",
+  clock: "CRM clock",
+  device: "Attendance machine",
+  auto: "Automatic",
+};
+
+/** Everything one day says about its punches. */
+function dayDetail(date: string, row: DayRow | undefined, policy: AttendancePolicy, isToday: boolean) {
+  const inAt = hhmm(row?.clock_in_at);
+  const outAt = hhmm(row?.clock_out_at);
+  const sessions = punchesOf(row);
+  let worked = row?.total_minutes ?? null;
+  if (worked == null && row?.clock_in_at && row.clock_out_at) worked = minutesBetween(new Date(row.clock_in_at), new Date(row.clock_out_at));
+  const soFar = isToday && row?.clock_in_at && !row.clock_out_at ? minutesBetween(new Date(row.clock_in_at), new Date()) : null;
+  const flags = computeAttendanceFlags(date, row?.clock_in_at, row?.clock_out_at, policy);
+  return { inAt, outAt, sessions, worked, soFar, flags };
+}
 
 type HolidayRow = { holiday_date: string; name: string };
 type EmployeeRow = { id: string; name: string | null };
@@ -61,9 +90,8 @@ export default async function AttendanceCalendarPage({
 }) {
   const session = await requireSession();
   const sp = await searchParams;
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const current = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+  const today = istDay();
+  const current = today.slice(0, 7);
   const month = sp.month && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : current;
   const [y, m] = month.split("-").map(Number);
   const daysInMonth = new Date(y, m, 0).getDate();
@@ -82,7 +110,7 @@ export default async function AttendanceCalendarPage({
 
   const data = await withTenant(session.tenantId, async (tx) => {
     const rows = await tx.execute(sql`
-      SELECT attendance_date, status, clock_in_at, clock_out_at, total_minutes, note
+      SELECT attendance_date, status, clock_in_at, clock_out_at, total_minutes, punches, source, note
       FROM attendance
       WHERE tenant_id = ${session.tenantId}::uuid
         AND employee_user_id = ${employeeId}::uuid
@@ -105,7 +133,14 @@ export default async function AttendanceCalendarPage({
       WHERE tenant_id = ${session.tenantId}::uuid AND id = ${employeeId}::uuid
       LIMIT 1
     `);
+    const todayRow = await tx.execute(sql`
+      SELECT attendance_date, status, clock_in_at, clock_out_at, total_minutes, punches, source, note
+      FROM attendance
+      WHERE tenant_id = ${session.tenantId}::uuid AND employee_user_id = ${employeeId}::uuid AND attendance_date = ${today}::date
+    `);
     return {
+      policy: await loadAttendancePolicy(tx, session.tenantId),
+      today: todayRow.rows[0] as unknown as DayRow | undefined,
       rows: rows.rows as unknown as DayRow[],
       holidays: hol.rows as unknown as HolidayRow[],
       employees: emp.rows as unknown as EmployeeRow[],
@@ -139,7 +174,11 @@ export default async function AttendanceCalendarPage({
   };
   for (const r of data.rows) if (r.status in totals) totals[r.status] += 1;
 
-  const todayDay = month === current ? now.getDate() : -1;
+  const todayDay = month === current ? Number(today.slice(8, 10)) : -1;
+  const now = dayDetail(today, data.today, data.policy, true);
+  const todayLabel = new Date(`${today}T00:00:00+05:30`).toLocaleDateString("en-IN", {
+    weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Kolkata",
+  });
   const monthHref = (mo: string) => {
     const params = new URLSearchParams({ month: mo });
     if (employeeId !== session.userId) params.set("employee", employeeId);
@@ -190,6 +229,39 @@ export default async function AttendanceCalendarPage({
         </div>
       </div>
 
+      <div className="card-surface p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="font-semibold">Today · {todayLabel}</h2>
+          <div className="flex items-center gap-2 text-xs">
+            {data.today?.source && now.inAt && <span className="text-muted-foreground">{SOURCE_NAME[data.today.source] ?? data.today.source}</span>}
+            {data.today?.status && (
+              <span className={`rounded px-1.5 py-0.5 ${ATTENDANCE_STATUS_TONE[data.today.status] ?? ""}`}>
+                {data.today.status === "absent" && !now.inAt ? "No punch yet" : (ATTENDANCE_STATUS_LABELS[data.today.status] ?? data.today.status)}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <TodayStat label="Clock in" value={now.inAt ?? "—"} note={now.flags.isLate ? `Late by ${fmtMinutes(now.flags.lateMinutes)}` : undefined} />
+          <TodayStat
+            label="Clock out"
+            value={now.outAt ?? "—"}
+            note={!now.outAt && now.inAt ? "Not clocked out yet" : now.flags.isEarlyOut ? `Early by ${fmtMinutes(now.flags.earlyMinutes)}` : undefined}
+          />
+          <TodayStat label={now.soFar != null ? "Time since clock in" : "Worked"} value={fmtMinutes(now.soFar ?? now.worked)} />
+          <TodayStat label="Office hours" value={`${data.policy.workStart} – ${data.policy.workEnd}`} />
+        </div>
+        {now.sessions.length > 1 && (
+          <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+            {now.sessions.map((p) => (
+              <span key={p.in} className="chip bg-secondary tabular-nums">
+                {hhmm(p.in)} → {hhmm(p.out) ?? "…"}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="card-surface p-4">
         <div className="grid grid-cols-7 gap-1.5 mb-1.5">
           {WEEKDAYS.map((d) => (
@@ -200,22 +272,27 @@ export default async function AttendanceCalendarPage({
         </div>
         <div className="grid grid-cols-7 gap-1.5">
           {cells.map((day, i) => {
-            if (day === null) return <div key={`blank-${i}`} className="min-h-[86px] rounded-lg bg-muted/20" />;
+            if (day === null) return <div key={`blank-${i}`} className="min-h-[118px] rounded-lg bg-muted/20" />;
             const row = byDay[day];
             const holiday = holidayByDay[day];
             // No attendance row on a holiday still reads as a holiday — the
             // auto-seed may not have run for a future/just-added date.
             const status: string | undefined = row?.status ?? (holiday ? "holiday" : undefined);
             const tone = status ? ATTENDANCE_STATUS_TONE[status] : "";
-            const inAt = hhmm(row?.clock_in_at);
-            const outAt = hhmm(row?.clock_out_at);
+            const date = `${month}-${String(day).padStart(2, "0")}`;
+            const d = dayDetail(date, row, data.policy, day === todayDay);
+            const hover = [
+              row?.source ? SOURCE_NAME[row.source] ?? row.source : null,
+              d.sessions.length > 1 ? d.sessions.map((p) => `${hhmm(p.in)} → ${hhmm(p.out) ?? "…"}`).join(", ") : null,
+              row?.note,
+            ].filter(Boolean).join(" · ");
             return (
               <div
                 key={day}
-                className={`min-h-[86px] rounded-lg border p-1.5 flex flex-col gap-1 ${
+                className={`min-h-[118px] rounded-lg border p-1.5 flex flex-col gap-1 ${
                   day === todayDay ? "ring-2 ring-brand-cyan" : ""
                 }`}
-                title={row?.note ?? undefined}
+                title={hover || undefined}
               >
                 <div className="flex items-center justify-between">
                   <span className={`text-xs font-semibold ${day === todayDay ? "text-brand-cyan-deep" : ""}`}>
@@ -240,17 +317,33 @@ export default async function AttendanceCalendarPage({
                     {holiday}
                   </span>
                 )}
-                {(inAt || outAt) && (
-                  <span className="text-[10px] text-muted-foreground tabular-nums mt-auto">
-                    {inAt ?? "—"} → {outAt ?? "—"}
-                  </span>
+                {(d.inAt || d.outAt) && (
+                  <dl className="text-[10px] tabular-nums mt-auto space-y-0.5">
+                    <div className="flex justify-between gap-1">
+                      <dt className="text-muted-foreground">In</dt>
+                      <dd className={d.flags.isLate ? "font-semibold text-destructive" : "font-semibold"}>{d.inAt ?? "—"}</dd>
+                    </div>
+                    <div className="flex justify-between gap-1">
+                      <dt className="text-muted-foreground">Out</dt>
+                      <dd className={d.outAt ? (d.flags.isEarlyOut ? "font-semibold text-destructive" : "font-semibold") : "text-muted-foreground"}>
+                        {d.outAt ?? (day === todayDay ? "not yet" : "missing")}
+                      </dd>
+                    </div>
+                    {(d.worked != null || d.soFar != null) && (
+                      <div className="flex justify-between gap-1">
+                        <dt className="text-muted-foreground">{d.soFar != null ? "So far" : "Worked"}</dt>
+                        <dd>{fmtMinutes(d.soFar ?? d.worked)}</dd>
+                      </div>
+                    )}
+                  </dl>
                 )}
               </div>
             );
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 mt-4 pt-3 border-t">
+        <p className="text-[11px] text-muted-foreground mt-3">Times in red are late arrivals or early departures against the office hours.</p>
+        <div className="flex flex-wrap items-center gap-2 mt-2 pt-3 border-t">
           {Object.entries(ATTENDANCE_STATUS_LABELS).map(([k, label]) => (
             <span key={k} className={`text-[11px] rounded px-1.5 py-0.5 ${ATTENDANCE_STATUS_TONE[k]}`}>
               {label} · {totals[k] ?? 0}
@@ -258,6 +351,16 @@ export default async function AttendanceCalendarPage({
           ))}
         </div>
       </div>
+    </div>
+  );
+}
+
+function TodayStat({ label, value, note }: { label: string; value: string; note?: string }) {
+  return (
+    <div className="rounded-lg border bg-background/60 p-3">
+      <div className="text-[11px] text-muted-foreground">{label}</div>
+      <div className="text-xl font-bold tabular-nums">{value}</div>
+      {note && <div className="text-[11px] text-destructive">{note}</div>}
     </div>
   );
 }
