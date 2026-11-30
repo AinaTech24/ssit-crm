@@ -79,6 +79,7 @@ export async function PUT(req: NextRequest) {
         employees: employees.length ? employees : old?.employees,
         lastSyncAt: old?.lastSyncAt,
         coveredTo: old?.coveredTo,
+        everyPunch: old?.everyPunch,
         lastError: null,
       });
       await recordAudit(tx, {

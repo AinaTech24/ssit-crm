@@ -70,7 +70,11 @@ function dayDetail(date: string, row: DayRow | undefined, policy: AttendancePoli
   const sessions = punchesOf(row);
   let worked = row?.total_minutes ?? null;
   if (worked == null && row?.clock_in_at && row.clock_out_at) worked = minutesBetween(new Date(row.clock_in_at), new Date(row.clock_out_at));
-  const soFar = isToday && row?.clock_in_at && !row.clock_out_at ? minutesBetween(new Date(row.clock_in_at), new Date()) : null;
+  // Still in today: finished sessions plus the running one, so breaks are not counted.
+  const open = isToday ? sessions.find((p) => !p.out) : undefined;
+  const soFar = open
+    ? sessions.reduce((n, p) => n + minutesBetween(new Date(p.in), p.out ? new Date(p.out) : new Date()), 0)
+    : null;
   const flags = computeAttendanceFlags(date, row?.clock_in_at, row?.clock_out_at, policy);
   return { inAt, outAt, sessions, worked, soFar, flags };
 }
@@ -248,7 +252,7 @@ export default async function AttendanceCalendarPage({
             value={now.outAt ?? "—"}
             note={!now.outAt && now.inAt ? "Not clocked out yet" : now.flags.isEarlyOut ? `Early by ${fmtMinutes(now.flags.earlyMinutes)}` : undefined}
           />
-          <TodayStat label={now.soFar != null ? "Time since clock in" : "Worked"} value={fmtMinutes(now.soFar ?? now.worked)} />
+          <TodayStat label={now.soFar != null ? "Worked so far" : "Worked"} value={fmtMinutes(now.soFar ?? now.worked)} />
           <TodayStat label="Office hours" value={`${data.policy.workStart} – ${data.policy.workEnd}`} />
         </div>
         {now.sessions.length > 1 && (
@@ -329,6 +333,15 @@ export default async function AttendanceCalendarPage({
                         {d.outAt ?? (day === todayDay ? "not yet" : "missing")}
                       </dd>
                     </div>
+                    {d.sessions.length > 1 && (
+                      <div className="border-t pt-0.5 text-muted-foreground">
+                        {d.sessions.map((p) => (
+                          <div key={p.in}>
+                            {hhmm(p.in)} – {hhmm(p.out) ?? "…"}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {(d.worked != null || d.soFar != null) && (
                       <div className="flex justify-between gap-1">
                         <dt className="text-muted-foreground">{d.soFar != null ? "So far" : "Worked"}</dt>

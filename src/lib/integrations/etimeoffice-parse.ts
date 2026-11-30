@@ -17,7 +17,74 @@ export type EtimeDay = {
   outAt: string | null;
   /** Worked minutes once there is an out punch (breaks excluded, as eTimeOffice counts it). */
   workMinutes: number | null;
+  /** Every in/out pair of the day, when the individual punches were read (see withSessions). */
+  sessions?: Array<{ in: string; out: string | null }>;
 };
+
+/** One press on the machine. */
+export type EtimePunch = { code: string; name: string; at: string };
+
+/** { PunchData: [{ Empcode, PunchDate: "dd/MM/yyyy HH:mm:ss" }] } -> punches with ISO instants. */
+export function parsePunches(payload: unknown): EtimePunch[] {
+  const list = (payload as { PunchData?: unknown })?.PunchData;
+  if (!Array.isArray(list)) return [];
+  const out: EtimePunch[] = [];
+  for (const r of list as Array<Record<string, unknown>>) {
+    const code = String(r?.Empcode ?? "").trim();
+    const m = String(r?.PunchDate ?? "").trim().match(/^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (!code || !m) continue;
+    const at = new Date(`${m[3]}-${m[2]}-${m[1]}T${m[4]}:${m[5]}:${m[6] ?? "00"}+05:30`);
+    if (!Number.isNaN(at.getTime())) out.push({ code, name: String(r.Name ?? "").trim(), at: at.toISOString() });
+  }
+  return out;
+}
+
+/** A second press within this long is the same punch made twice. */
+const REPEAT_MS = 2 * 60_000;
+
+/**
+ * The machine does not say whether a press is an arrival or a departure, so they alternate: 1st in,
+ * 2nd out, 3rd in again, and so on. An odd number means the person is still in.
+ */
+export function sessionsFromPunches(times: string[]): Array<{ in: string; out: string | null }> {
+  const kept: string[] = [];
+  for (const t of [...times].sort()) {
+    if (!kept.length || Date.parse(t) - Date.parse(kept[kept.length - 1]) >= REPEAT_MS) kept.push(t);
+  }
+  const sessions: Array<{ in: string; out: string | null }> = [];
+  for (let i = 0; i < kept.length; i += 2) sessions.push({ in: kept[i], out: kept[i + 1] ?? null });
+  return sessions;
+}
+
+const IST_MS = 330 * 60_000;
+const indianDay = (iso: string) => new Date(Date.parse(iso) + IST_MS).toISOString().slice(0, 10);
+
+/**
+ * Add each day's individual punches to the in/out report: all the sessions, with the worked time summed
+ * over the finished ones. A day without punch detail, or a night shift, keeps the report's in and out.
+ */
+export function withSessions(days: EtimeDay[], punches: EtimePunch[]): EtimeDay[] {
+  const byDay = new Map<string, string[]>();
+  for (const p of punches) {
+    const key = `${codeKey(p.code)}|${indianDay(p.at)}`;
+    const list = byDay.get(key);
+    if (list) list.push(p.at);
+    else byDay.set(key, [p.at]);
+  }
+  return days.map((d) => {
+    const times = byDay.get(`${codeKey(d.code)}|${d.day}`);
+    if (!times || (d.outAt && indianDay(d.outAt) !== d.day)) return d;
+    const sessions = sessionsFromPunches(times);
+    const closed = sessions.filter((s) => s.out);
+    return {
+      ...d,
+      sessions,
+      inAt: sessions[0].in,
+      outAt: sessions[sessions.length - 1].out,
+      workMinutes: closed.length ? closed.reduce((n, s) => n + Math.round((Date.parse(s.out as string) - Date.parse(s.in)) / 60000), 0) : null,
+    };
+  });
+}
 
 /** "HH:mm" -> minutes, or null for "--:--" and anything else unreadable. */
 function clockMinutes(v: unknown): number | null {

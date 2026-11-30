@@ -15,6 +15,7 @@ type Status =
       username: string;
       hideClockButtons: boolean;
       lastSyncAt: string | null;
+      everyPunch: boolean | null;
       lastError: string | null;
       users: Array<{ id: string; name: string }>;
       employees: Employee[];
@@ -225,6 +226,11 @@ export function EtimeofficeCard() {
             <p className="text-xs text-muted-foreground">
               Last fetched: {status.lastSyncAt ? new Date(status.lastSyncAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "not yet"}
             </p>
+            {status.everyPunch != null && (
+              <p className="text-xs text-muted-foreground">
+                {status.everyPunch ? "Every punch is being read, including breaks." : "Only each day's first in and last out could be read."}
+              </p>
+            )}
             {status.lastError && <p className="text-xs text-destructive">{status.lastError}</p>}
             {unmatched.length > 0 && (
               <p className="text-xs text-destructive">

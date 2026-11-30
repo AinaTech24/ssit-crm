@@ -15,7 +15,20 @@ import { withTenant, type Tx } from "@/db/client";
 import { tenantIntegrations } from "@/db/schema/tenant_integrations";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { istDay } from "@/lib/dates/ist";
-import { catchUpFrom, codeKey, etimeAuthHeader, parseInOut, resolveUser, suggestUser, type CrmPerson, type EtimeDay } from "./etimeoffice-parse";
+import { summarise } from "@/lib/attendance/punches";
+import {
+  catchUpFrom,
+  codeKey,
+  etimeAuthHeader,
+  parseInOut,
+  parsePunches,
+  resolveUser,
+  suggestUser,
+  withSessions,
+  type CrmPerson,
+  type EtimeDay,
+  type EtimePunch,
+} from "./etimeoffice-parse";
 
 const BASE_URL = "https://api.etimeoffice.com/api";
 export const ETIME_MAX_DAYS = 31;
@@ -33,6 +46,8 @@ export interface EtimeConfig {
   lastSyncAt?: string;
   /** The latest day an ordinary fetch has reached; the next one starts from here. */
   coveredTo?: string;
+  /** Whether the last fetch could read every single punch, or only each day's first in and last out. */
+  everyPunch?: boolean;
   lastError?: string | null;
 }
 
@@ -70,12 +85,11 @@ export async function clockButtonsOff(tx: Tx, tenantId: string): Promise<boolean
 
 const dmy = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
 
-/** In/out times for a range of days ("YYYY-MM-DD"), straight from eTimeOffice. */
-export async function fetchInOut(cfg: Pick<EtimeConfig, "corporateId" | "username" | "password">, from: string, to: string): Promise<EtimeDay[]> {
-  const url = `${BASE_URL}/DownloadInOutPunchData?Empcode=ALL&FromDate=${dmy(from)}&ToDate=${dmy(to)}`;
+/** One read request to eTimeOffice. */
+async function request(cfg: Pick<EtimeConfig, "corporateId" | "username" | "password">, path: string): Promise<unknown> {
   let res: Response;
   try {
-    res = await fetch(url, { headers: { authorization: etimeAuthHeader(cfg), accept: "application/json" }, signal: AbortSignal.timeout(25_000), cache: "no-store" });
+    res = await fetch(`${BASE_URL}/${path}`, { headers: { authorization: etimeAuthHeader(cfg), accept: "application/json" }, signal: AbortSignal.timeout(25_000), cache: "no-store" });
   } catch {
     throw new Error("Could not reach eTimeOffice. Try again in a few minutes.");
   }
@@ -83,10 +97,20 @@ export async function fetchInOut(cfg: Pick<EtimeConfig, "corporateId" | "usernam
     // Their server answers a sign-in it does not accept with 401 or a bare 500.
     throw new Error(`eTimeOffice refused the request (HTTP ${res.status}). Check the Corporate ID, username and password.`);
   }
-  const body = (await res.json().catch(() => null)) as { Error?: boolean; Msg?: string; InOutPunchData?: unknown } | null;
+  const body = (await res.json().catch(() => null)) as { Error?: boolean; Msg?: string } | null;
   if (!body) throw new Error("eTimeOffice sent an answer the CRM could not read.");
   if (body.Error !== false) throw new Error(`eTimeOffice: ${body.Msg || "the request was not accepted"}`);
-  return parseInOut(body);
+  return body;
+}
+
+/** In/out times for a range of days ("YYYY-MM-DD"), straight from eTimeOffice. */
+export async function fetchInOut(cfg: Pick<EtimeConfig, "corporateId" | "username" | "password">, from: string, to: string): Promise<EtimeDay[]> {
+  return parseInOut(await request(cfg, `DownloadInOutPunchData?Empcode=ALL&FromDate=${dmy(from)}&ToDate=${dmy(to)}`));
+}
+
+/** Every single punch in a range of days. */
+export async function fetchPunches(cfg: Pick<EtimeConfig, "corporateId" | "username" | "password">, from: string, to: string): Promise<EtimePunch[]> {
+  return parsePunches(await request(cfg, `DownloadPunchData?Empcode=ALL&FromDate=${dmy(from)}_00:00&ToDate=${dmy(to)}_23:59`));
 }
 
 export async function loadPeople(tx: Tx, tenantId: string): Promise<CrmPerson[]> {
@@ -123,11 +147,13 @@ async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: Etime
       continue;
     }
     matched++;
-    const punches = JSON.stringify([{ in: d.inAt, out: d.outAt }]);
+    const sessions = d.sessions ?? [{ in: d.inAt, out: d.outAt }];
+    const punches = JSON.stringify(sessions);
+    const total = d.sessions ? summarise(sessions).totalMinutes : d.workMinutes;
     const r = await tx.execute(sql`
       INSERT INTO attendance (tenant_id, employee_user_id, attendance_date, status, punches, clock_in_at, clock_out_at, total_minutes, source)
       VALUES (${tenantId}::uuid, ${userId}::uuid, ${d.day}::date, 'present', ${punches}::jsonb,
-              ${d.inAt}::timestamptz, ${d.outAt}::timestamptz, ${d.workMinutes}, 'etimeoffice')
+              ${d.inAt}::timestamptz, ${d.outAt}::timestamptz, ${total}, 'etimeoffice')
       ON CONFLICT (tenant_id, employee_user_id, attendance_date) DO UPDATE SET
         status = 'present',
         punches = EXCLUDED.punches,
@@ -137,7 +163,11 @@ async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: Etime
         source = 'etimeoffice',
         updated_at = now()
       WHERE attendance.source <> 'manual'
+        -- without punch detail, never fold several recorded sessions back into one
+        AND (${!!d.sessions}::boolean OR attendance.source <> 'etimeoffice'
+             OR CASE WHEN jsonb_typeof(attendance.punches) = 'array' THEN jsonb_array_length(attendance.punches) ELSE 0 END <= 1)
         AND (attendance.source <> 'etimeoffice'
+             OR attendance.punches IS DISTINCT FROM EXCLUDED.punches
              OR attendance.clock_in_at IS DISTINCT FROM EXCLUDED.clock_in_at
              OR attendance.clock_out_at IS DISTINCT FROM EXCLUDED.clock_out_at
              OR attendance.total_minutes IS DISTINCT FROM EXCLUDED.total_minutes)
@@ -161,8 +191,17 @@ export async function syncEtimeoffice(tenantId: string, from?: string, to?: stri
   const end = to ?? today;
 
   let days: EtimeDay[];
+  let everyPunch = false;
   try {
     days = await fetchInOut(cfg, start, end);
+    // The individual punches add the breaks in between. Without them the day's in and out still come through.
+    try {
+      const punches = await fetchPunches(cfg, start, end);
+      everyPunch = punches.length > 0 || !days.some((d) => d.inAt);
+      days = withSessions(days, punches);
+    } catch (e) {
+      console.warn("[etimeoffice] individual punches unavailable:", (e as Error).message);
+    }
   } catch (err) {
     await withTenant(tenantId, async (tx) => {
       const latest = await getEtimeConfig(tx, tenantId);
@@ -181,6 +220,7 @@ export async function syncEtimeoffice(tenantId: string, from?: string, to?: stri
       ...latest,
       employees: [...seen.values()].sort((a, b) => a.code.localeCompare(b.code)),
       lastSyncAt: new Date().toISOString(),
+      everyPunch,
       // A hand-picked range says nothing about the days between it and today.
       ...(ordinary ? { coveredTo: today } : {}),
       lastError: null,
@@ -200,6 +240,7 @@ export async function etimeStatusView(tx: Tx, tenantId: string) {
     username: cfg.username,
     hideClockButtons: cfg.hideClockButtons,
     lastSyncAt: cfg.lastSyncAt ?? null,
+    everyPunch: cfg.everyPunch ?? null,
     lastError: cfg.lastError ?? null,
     users: people.map((p) => ({ id: p.id, name: p.name })),
     employees: (cfg.employees ?? []).map((e) => {
