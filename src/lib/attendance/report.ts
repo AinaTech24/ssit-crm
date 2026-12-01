@@ -81,6 +81,8 @@ export function buildReportRow(
   const remarks = [
     inAt && !outAt ? (closed ? "Missing clock out" : "In office") : null,
     sessions.some((s) => s.unmatched) ? "Check punches" : null,
+    sessions.some((s) => s.via === "crm") ? "CRM clock in" : null,
+    sessions.some((s) => s.outVia === "crm") ? "CRM clock out" : null,
     late ? "Late" : null,
     early ? "Left early" : null,
     holiday ?? null,

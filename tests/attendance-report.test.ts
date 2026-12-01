@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import * as XLSX from "xlsx";
-import { closeSessions, dayClosed, summarise } from "@/lib/attendance/punches";
+import { closeSessions, dayClosed, mergeCrmPunches, punchesOf, summarise, type Punch } from "@/lib/attendance/punches";
 import { buildReportRow, pickColumns, reportTotals, REPORT_COLUMNS } from "@/lib/attendance/report";
 import { reportPdf, reportXlsx } from "@/lib/attendance/report-files";
 import { DEFAULT_ATTENDANCE_POLICY } from "@/lib/attendance/policy";
@@ -31,6 +31,30 @@ describe("the end of a day", () => {
     expect(closeSessions(complete)).toEqual(complete);
     const lone = sessionsFromPunches([at("09:00")]);
     expect(closeSessions(lone)).toEqual(lone);
+  });
+});
+
+describe("clocking in away from the office", () => {
+  const crm = (from: string, to?: string): Punch => ({ in: at(from), out: to ? at(to) : null, via: "crm", ...(to ? { outVia: "crm" as const } : {}) });
+  const machine = (from: string, to?: string): Punch => ({ in: at(from), out: to ? at(to) : null });
+
+  it("starts the day at the CRM clock in when the office punch came later", () => {
+    const merged = mergeCrmPunches([machine("14:00", "18:00")], [crm("09:00")]);
+    expect(merged).toEqual([{ in: at("09:00"), out: at("18:00"), via: "crm" }]);
+    // fetching again changes nothing
+    expect(mergeCrmPunches([machine("14:00", "18:00")], merged)).toEqual(merged);
+  });
+  it("keeps a finished outside session separate, and a later CRM clock out", () => {
+    expect(mergeCrmPunches([machine("14:00", "18:00")], [crm("09:00", "11:00")])).toHaveLength(2);
+    const out = mergeCrmPunches([machine("09:00")], [{ in: at("09:00"), out: at("19:00"), outVia: "crm" }]);
+    expect(out).toEqual([{ in: at("09:00"), out: at("19:00"), outVia: "crm" }]);
+  });
+  it("lets an earlier machine punch win and ignores days without a CRM punch", () => {
+    expect(mergeCrmPunches([machine("08:50", "18:00")], [crm("10:00")])).toEqual([machine("08:50", "18:00")]);
+    expect(mergeCrmPunches([machine("09:00")], [machine("09:30")])).toEqual([machine("09:00")]);
+  });
+  it("remembers which times came from the CRM", () => {
+    expect(punchesOf({ punches: [crm("09:00", "11:00")] })[0]).toMatchObject({ via: "crm", outVia: "crm" });
   });
 });
 

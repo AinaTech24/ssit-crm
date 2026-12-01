@@ -100,7 +100,7 @@ export default async function AttendancePage({
     `);
 
     const myToday = await tx.execute(sql`
-      SELECT clock_in_at, clock_out_at, total_minutes, punches, status FROM attendance
+      SELECT clock_in_at, clock_out_at, total_minutes, punches, status, (clock_out_ip IS NOT NULL) AS crm_out FROM attendance
       WHERE tenant_id = ${session.tenantId}::uuid AND employee_user_id = ${session.userId}::uuid AND attendance_date = ${todayIst}::date
       LIMIT 1
     `);

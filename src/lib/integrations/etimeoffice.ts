@@ -5,9 +5,9 @@
  * asks eTimeOffice for in/out times every few minutes and writes them onto the day's attendance row.
  * It only reads from eTimeOffice; nothing is sent back to it.
  *
- * Which entry wins on the CRM side: a time from eTimeOffice replaces the automatic daily entry and the
- * CRM's own clock-in buttons; an entry someone set by hand (source "manual", which includes approved
- * corrections) is never overwritten.
+ * Which entry wins on the CRM side: times from eTimeOffice replace the automatic daily entry and are
+ * combined with anything clocked in the CRM that day (the earlier start, the later end); an entry someone
+ * set by hand (source "manual", which includes approved corrections) is never overwritten.
  */
 
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -15,7 +15,7 @@ import { withTenant, type Tx } from "@/db/client";
 import { tenantIntegrations } from "@/db/schema/tenant_integrations";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { istDay } from "@/lib/dates/ist";
-import { closeSessions, dayClosed, summarise } from "@/lib/attendance/punches";
+import { closeSessions, dayClosed, mergeCrmPunches, punchesOf, summarise } from "@/lib/attendance/punches";
 import { loadAttendancePolicy } from "@/lib/attendance/settings";
 import {
   catchUpFrom,
@@ -40,8 +40,8 @@ export interface EtimeConfig {
   password: string;
   /** Employee code (see codeKey) -> CRM user id, or "" to ignore that code. */
   map: Record<string, string>;
-  /** Switch off the CRM's own Clock in / Clock out, so eTimeOffice is the one source. */
-  hideClockButtons: boolean;
+  /** Staff may also clock in / out in the CRM when away from the office. Unset means yes. */
+  allowCrmClock?: boolean;
   /** Employees seen in the latest answers, for the matching table. */
   employees?: Array<{ code: string; name: string }>;
   lastSyncAt?: string;
@@ -79,9 +79,9 @@ export async function disconnectEtime(tx: Tx, tenantId: string): Promise<void> {
   await tx.update(tenantIntegrations).set({ isActive: false, updatedAt: new Date() }).where(row(tenantId));
 }
 
-/** True when attendance comes only from eTimeOffice. Never breaks a page: unreadable means no. */
+/** True when the firm takes attendance only from eTimeOffice. Never breaks a page: unreadable means no. */
 export async function clockButtonsOff(tx: Tx, tenantId: string): Promise<boolean> {
-  return !!(await getEtimeConfig(tx, tenantId))?.hideClockButtons;
+  return (await getEtimeConfig(tx, tenantId))?.allowCrmClock === false;
 }
 
 const dmy = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
@@ -149,16 +149,28 @@ async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: Etime
       continue;
     }
     matched++;
-    // Once the day is over (a few hours after office end) the last punch counts as the clock out.
+    // Anything clocked in the CRM that day (away from the office) is kept alongside the machine's punches.
+    const stored = punchesOf(
+      (
+        await tx.execute(sql`
+          SELECT punches, clock_in_at, clock_out_at FROM attendance
+           WHERE tenant_id = ${tenantId}::uuid AND employee_user_id = ${userId}::uuid AND attendance_date = ${d.day}::date
+           FOR UPDATE`)
+      ).rows[0]
+    );
     const read = d.sessions ?? [{ in: d.inAt, out: d.outAt }];
-    const sessions = d.sessions && dayClosed(d.day, policy.workEnd) ? closeSessions(read) : read;
+    const withCrm = mergeCrmPunches(read, stored);
+    const usedCrm = withCrm.some((s) => s.via || s.outVia);
+    // Once the day is over (a few hours after office end) the last punch counts as the clock out.
+    const sessions = d.sessions && dayClosed(d.day, policy.workEnd) ? closeSessions(withCrm) : withCrm;
     const punches = JSON.stringify(sessions);
-    const outAt = d.sessions ? sessions[sessions.length - 1].out : d.outAt;
-    const total = d.sessions ? summarise(sessions).totalMinutes : d.workMinutes;
+    const inAt = sessions[0].in;
+    const outAt = sessions[sessions.length - 1].out;
+    const total = d.sessions || usedCrm ? summarise(sessions).totalMinutes : d.workMinutes;
     const r = await tx.execute(sql`
       INSERT INTO attendance (tenant_id, employee_user_id, attendance_date, status, punches, clock_in_at, clock_out_at, total_minutes, source)
       VALUES (${tenantId}::uuid, ${userId}::uuid, ${d.day}::date, 'present', ${punches}::jsonb,
-              ${d.inAt}::timestamptz, ${outAt}::timestamptz, ${total}, 'etimeoffice')
+              ${inAt}::timestamptz, ${outAt}::timestamptz, ${total}, 'etimeoffice')
       ON CONFLICT (tenant_id, employee_user_id, attendance_date) DO UPDATE SET
         status = 'present',
         punches = EXCLUDED.punches,
@@ -243,7 +255,7 @@ export async function etimeStatusView(tx: Tx, tenantId: string) {
     connected: true as const,
     corporateId: cfg.corporateId,
     username: cfg.username,
-    hideClockButtons: cfg.hideClockButtons,
+    allowCrmClock: cfg.allowCrmClock ?? true,
     lastSyncAt: cfg.lastSyncAt ?? null,
     everyPunch: cfg.everyPunch ?? null,
     lastError: cfg.lastError ?? null,

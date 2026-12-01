@@ -1,10 +1,9 @@
 import { handleApiError } from "@/lib/api/error-handler";
 /**
- * POST /api/attendance/clock  — self clock-in / clock-out.
+ * POST /api/attendance/clock  — self clock-in / clock-out, once each per day.
  *
  * Body: { action: "in" | "out", employeeUserId? }
- *   in  → opens today's row (status=present) and starts a new session — again
- *         after each clock-out. Clocking in while already in is a no-op.
+ *   in  → opens today's row (status=present); refused when the day already has a clock in.
  *   out → closes the running session; total_minutes sums every closed session.
  *
  * Defaults to the current user; a manager may punch for another employee.
@@ -43,19 +42,18 @@ export async function POST(req: NextRequest) {
     }
     const lat = parse.data.lat ?? null;
     const lng = parse.data.lng ?? null;
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || null;
+    // Always recorded: it also marks that this clock in / out has been used today.
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "unknown";
 
     // The Indian calendar day: the database clock is on UTC, which filed an early-morning punch under yesterday.
     const today = istDay();
     const result = await withTenant(session.tenantId, async (tx) => {
       if (await clockButtonsOff(tx, session.tenantId)) {
-        return { error: "Attendance is taken from eTimeOffice. Please punch there." };
+        return { error: "Your firm takes attendance only from eTimeOffice. Please punch there." };
       }
-      // The day can hold several sessions (back from lunch, another visit…), so
-      // punching in again after clocking out opens a NEW session rather than
-      // being ignored. The row's in/out/total columns summarise all of them.
+      // Clock in and clock out are each usable once a day (they are for days away from the office).
       const cur = await tx.execute(sql`
-        SELECT punches, clock_in_at, clock_out_at FROM attendance
+        SELECT punches, clock_in_at, clock_out_at, clock_out_ip FROM attendance
          WHERE tenant_id = ${session.tenantId}::uuid AND employee_user_id = ${employeeUserId}::uuid
            AND attendance_date = ${today}::date
          FOR UPDATE
@@ -63,10 +61,15 @@ export async function POST(req: NextRequest) {
       const punches = punchesOf(cur.rows[0]);
       const now = new Date().toISOString();
       if (action === "in") {
-        if (!isClockedIn(punches)) punches.push({ in: now, out: null });
+        if (punches.length) return { error: "You have already clocked in today. Clock in opens again tomorrow." };
+        punches.push({ in: now, out: null, via: "crm" });
       } else {
-        if (!isClockedIn(punches)) return { error: "clock in first" };
-        punches[punches.length - 1].out = now;
+        if (!punches.length) return { error: "Clock in first." };
+        if ((cur.rows[0] as { clock_out_ip?: string | null }).clock_out_ip || punches.some((p) => p.outVia === "crm")) {
+          return { error: "You have already clocked out today." };
+        }
+        if (!isClockedIn(punches)) return { error: "You are already clocked out for today." };
+        punches[punches.length - 1] = { ...punches[punches.length - 1], out: now, outVia: "crm" };
       }
       const s = summarise(punches);
       const r = await tx.execute(sql`

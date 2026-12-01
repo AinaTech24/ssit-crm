@@ -49,7 +49,7 @@ const Credentials = z.object({
   username: z.string().trim().min(1).max(100),
   /** Leave empty to keep the saved password. */
   password: z.string().max(200).optional(),
-  hideClockButtons: z.boolean(),
+  allowCrmClock: z.boolean(),
 });
 
 export async function PUT(req: NextRequest) {
@@ -75,7 +75,7 @@ export async function PUT(req: NextRequest) {
       await saveEtimeConfig(tx, session.tenantId, {
         ...credentials,
         map: old?.map ?? {},
-        hideClockButtons: parsed.data.hideClockButtons,
+        allowCrmClock: parsed.data.allowCrmClock,
         employees: employees.length ? employees : old?.employees,
         lastSyncAt: old?.lastSyncAt,
         coveredTo: old?.coveredTo,

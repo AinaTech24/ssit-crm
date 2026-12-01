@@ -9,6 +9,9 @@ export type Punch = {
   out: string | null;
   /** A punch inside this session that had no partner (see closeSessions). */
   unmatched?: string;
+  /** "crm" when the in / out time was clocked in the CRM (away from the office), not on the machine. */
+  via?: "crm";
+  outVia?: "crm";
 };
 
 /** A day is over this long after office hours end; until then someone may still punch out. */
@@ -28,7 +31,32 @@ export function closeSessions(sessions: Punch[]): Punch[] {
   const last = sessions[sessions.length - 1];
   if (!last || last.out || sessions.length < 2) return sessions;
   const before = sessions[sessions.length - 2];
-  return [...sessions.slice(0, -2), { in: before.in, out: last.in, ...(before.out ? { unmatched: before.out } : {}) }];
+  const merged: Punch = { in: before.in, out: last.in };
+  if (before.via) merged.via = before.via;
+  if (last.via) merged.outVia = last.via;
+  if (before.out) merged.unmatched = before.out;
+  return [...sessions.slice(0, -2), merged];
+}
+
+/**
+ * Put what was clocked in the CRM together with the machine's sessions for the same day: the day starts
+ * at the earlier of the two and ends at the later, so a punch made away from the office is not lost.
+ * `stored` is what the day already holds; only its CRM-marked times are taken from it.
+ */
+export function mergeCrmPunches(machine: Punch[], stored: Punch[]): Punch[] {
+  const own = stored.find((p) => p.via === "crm");
+  const crmOut = stored.find((p) => p.outVia === "crm")?.out ?? null;
+  if ((!own && !crmOut) || !machine.length) return machine;
+  const t = (v: string) => Date.parse(v);
+  const merged = machine.map((p) => ({ ...p }));
+  if (own && t(own.in) < t(merged[0].in)) {
+    // Finished before the machine's first punch: a session of its own. Otherwise the day simply starts earlier.
+    if (own.out && t(own.out) < t(merged[0].in)) merged.unshift({ ...own });
+    else merged[0] = { ...merged[0], in: own.in, via: "crm" };
+  }
+  const last = merged[merged.length - 1];
+  if (crmOut && t(crmOut) > t(last.out ?? last.in)) merged[merged.length - 1] = { ...last, out: crmOut, outVia: "crm" };
+  return merged;
 }
 
 type PunchRow = {
@@ -46,7 +74,13 @@ export function punchesOf(input: object | null | undefined): Punch[] {
   if (Array.isArray(row.punches)) {
     return (row.punches as Punch[])
       .filter((p) => p && p.in)
-      .map((p) => ({ in: iso(p.in), out: p.out ? iso(p.out) : null, ...(p.unmatched ? { unmatched: iso(p.unmatched) } : {}) }));
+      .map((p) => ({
+        in: iso(p.in),
+        out: p.out ? iso(p.out) : null,
+        ...(p.unmatched ? { unmatched: iso(p.unmatched) } : {}),
+        ...(p.via ? { via: p.via } : {}),
+        ...(p.outVia ? { outVia: p.outVia } : {}),
+      }));
   }
   if (row.clock_in_at) return [{ in: iso(row.clock_in_at), out: row.clock_out_at ? iso(row.clock_out_at) : null }];
   return [];

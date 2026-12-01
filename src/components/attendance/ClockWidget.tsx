@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * "My attendance - today": clock in and clock out from the CRM, for days spent away from the office.
+ * Each can be used once a day; clock in opens again the next day.
+ */
+
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, LogIn, LogOut } from "lucide-react";
@@ -12,18 +17,23 @@ type Today = {
   total_minutes: number | null;
   punches?: Array<{ in: string; out: string | null }> | null;
   status: string | null;
+  /** Already clocked out from the CRM today. */
+  crm_out?: boolean | null;
 } | null;
 
 function hhmm(iso: string | null): string {
   if (!iso) return "—";
-  return new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
 }
 
-export function ClockWidget({ today, readOnly = false }: { today: Today; /** Attendance comes from eTimeOffice. */ readOnly?: boolean }) {
+export function ClockWidget({ today, readOnly = false }: { today: Today; /** The firm takes attendance only from eTimeOffice. */ readOnly?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const sessions = punchesOf(today);
   const running = isClockedIn(sessions);
+  const usedOut = !!today?.crm_out || sessions.some((s) => s.outVia === "crm");
+  const canIn = !readOnly && sessions.length === 0;
+  const canOut = !readOnly && running && !usedOut;
 
   /** Best-effort browser geolocation (3s timeout); resolves null if denied. */
   function getGeo(): Promise<{ lat: number; lng: number } | null> {
@@ -38,6 +48,8 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** Att
   }
 
   async function punch(action: "in" | "out") {
+    const label = action === "in" ? "Clock in" : "Clock out";
+    if (!window.confirm(`${label} now? You can do this only once today.`)) return;
     setBusy(true);
     try {
       const geo = await getGeo();
@@ -46,7 +58,7 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** Att
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ action, ...(geo ? { lat: geo.lat, lng: geo.lng } : {}) }),
       });
-      if (!res.ok) { const j = await res.json().catch(() => ({})); alert(j.error ?? "Punch failed"); return; }
+      if (!res.ok) { const j = await res.json().catch(() => ({})); alert(j.error ?? "Punch failed"); }
       router.refresh();
     } finally {
       setBusy(false);
@@ -62,15 +74,22 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** Att
           <span className="text-muted-foreground">Out <b className="text-foreground tabular-nums">{running ? "—" : hhmm(today?.clock_out_at ?? null)}</b></span>
           {today?.total_minutes != null && <span className="text-muted-foreground">Worked <b className="text-foreground">{fmtMinutes(today.total_minutes)}</b></span>}
         </div>
-        <div className="flex items-center gap-2">
-          {readOnly && <span className="text-xs text-muted-foreground">Punch times come from eTimeOffice</span>}
-          {!readOnly && !running && (
+        <div className="flex items-center gap-3 flex-wrap">
+          <span className="text-xs text-muted-foreground">
+            {readOnly
+              ? "Punch times come from eTimeOffice"
+              : canIn
+                ? "Away from the office? Clock in here."
+                : canOut
+                  ? "Finishing away from the office? Clock out here."
+                  : "Clock in opens again tomorrow"}
+          </span>
+          {canIn && (
             <button onClick={() => punch("in")} disabled={busy} className="btn-primary text-sm inline-flex items-center gap-1">
-              {busy ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" />}
-              {sessions.length ? "Clock in again" : "Clock in"}
+              {busy ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" />} Clock in
             </button>
           )}
-          {!readOnly && running && (
+          {canOut && (
             <button onClick={() => punch("out")} disabled={busy} className="btn-accent text-sm inline-flex items-center gap-1">
               {busy ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />} Clock out
             </button>

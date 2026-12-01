@@ -13,7 +13,7 @@ type Status =
       connected: true;
       corporateId: string;
       username: string;
-      hideClockButtons: boolean;
+      allowCrmClock: boolean;
       lastSyncAt: string | null;
       everyPunch: boolean | null;
       lastError: string | null;
@@ -31,7 +31,7 @@ export function EtimeofficeCard() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
-  const [hideButtons, setHideButtons] = useState(true);
+  const [allowClock, setAllowClock] = useState(true);
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -46,7 +46,7 @@ export function EtimeofficeCard() {
     if (s.connected) {
       setCorporateId(s.corporateId);
       setUsername(s.username);
-      setHideButtons(s.hideClockButtons);
+      setAllowClock(s.allowCrmClock);
       setChoice(Object.fromEntries(s.employees.map((e) => [e.code, e.ignored ? IGNORE : (e.userId ?? e.suggestedUserId ?? "")])));
     }
   }, []);
@@ -72,7 +72,7 @@ export function EtimeofficeCard() {
   }
 
   async function connect() {
-    const ok = await call("connect", "PUT", { corporateId, username, password: password || undefined, hideClockButtons: hideButtons }, (j) =>
+    const ok = await call("connect", "PUT", { corporateId, username, password: password || undefined, allowCrmClock: allowClock }, (j) =>
       `Connected. eTimeOffice listed ${j.employees} employees.`
     );
     if (ok) setPassword("");
@@ -138,10 +138,10 @@ export function EtimeofficeCard() {
           </div>
         </label>
         <label className="flex items-start gap-2 text-sm cursor-pointer">
-          <input type="checkbox" className="size-4 rounded mt-0.5" checked={hideButtons} onChange={(e) => setHideButtons(e.target.checked)} />
+          <input type="checkbox" className="size-4 rounded mt-0.5" checked={allowClock} onChange={(e) => setAllowClock(e.target.checked)} />
           <span>
-            Turn off the CRM&apos;s own Clock in / Clock out
-            <span className="block text-xs text-muted-foreground">Attendance then comes only from eTimeOffice.</span>
+            Let staff clock in / out in the CRM when away from the office
+            <span className="block text-xs text-muted-foreground">Once each per day. Machine punches the same day are combined with it.</span>
           </span>
         </label>
         <div className="flex gap-2 flex-wrap">
