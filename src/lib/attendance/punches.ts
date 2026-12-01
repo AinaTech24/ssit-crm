@@ -4,7 +4,32 @@
  * clock_in_at / clock_out_at / total_minutes keeps working.
  */
 
-export type Punch = { in: string; out: string | null };
+export type Punch = {
+  in: string;
+  out: string | null;
+  /** A punch inside this session that had no partner (see closeSessions). */
+  unmatched?: string;
+};
+
+/** A day is over this long after office hours end; until then someone may still punch out. */
+export const CLOSE_AFTER_HOURS = 5;
+
+export function dayClosed(day: string, workEnd: string, now: Date = new Date()): boolean {
+  const end = Date.parse(`${day}T${workEnd}:00+05:30`);
+  return Number.isNaN(end) ? false : now.getTime() >= end + CLOSE_AFTER_HOURS * 3_600_000;
+}
+
+/**
+ * For a day that is over: the last punch is the clock out. With an odd number of punches the one before
+ * it has no partner, so the last session runs on to the final punch (breaks recorded earlier stay out of
+ * the worked time) and that punch is kept as "unmatched" to be checked. A single punch stays open.
+ */
+export function closeSessions(sessions: Punch[]): Punch[] {
+  const last = sessions[sessions.length - 1];
+  if (!last || last.out || sessions.length < 2) return sessions;
+  const before = sessions[sessions.length - 2];
+  return [...sessions.slice(0, -2), { in: before.in, out: last.in, ...(before.out ? { unmatched: before.out } : {}) }];
+}
 
 type PunchRow = {
   punches?: unknown;
@@ -21,7 +46,7 @@ export function punchesOf(input: object | null | undefined): Punch[] {
   if (Array.isArray(row.punches)) {
     return (row.punches as Punch[])
       .filter((p) => p && p.in)
-      .map((p) => ({ in: iso(p.in), out: p.out ? iso(p.out) : null }));
+      .map((p) => ({ in: iso(p.in), out: p.out ? iso(p.out) : null, ...(p.unmatched ? { unmatched: iso(p.unmatched) } : {}) }));
   }
   if (row.clock_in_at) return [{ in: iso(row.clock_in_at), out: row.clock_out_at ? iso(row.clock_out_at) : null }];
   return [];

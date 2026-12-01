@@ -16,6 +16,7 @@ import {
 import { loadAttendancePolicy } from "@/lib/attendance/settings";
 import { punchesOf } from "@/lib/attendance/punches";
 import { istDay } from "@/lib/dates/ist";
+import { AttendanceReportButton } from "@/components/attendance/AttendanceReportButton";
 import { AttendanceEmployeeSelect } from "@/components/attendance/AttendanceEmployeeSelect";
 
 export const dynamic = "force-dynamic";
@@ -225,6 +226,11 @@ export default async function AttendanceCalendarPage({
           <Link href={monthHref(shiftMonth(month, 1))} className="rounded-md border px-2.5 py-1.5 text-sm hover:bg-accent">
             {new Date(y, m, 1).toLocaleDateString("en-IN", { month: "short" })} →
           </Link>
+          <AttendanceReportButton
+            from={monthStart}
+            to={`${month}-${String(daysInMonth).padStart(2, "0")}`}
+            employeeId={employeeId}
+          />
           {canSeeGrid && (
             <Link href="/dashboard/attendance/grid" className="btn-secondary text-xs">
               <Grid3x3 className="size-3.5" /> Monthly grid
@@ -342,6 +348,7 @@ export default async function AttendanceCalendarPage({
                         ))}
                       </div>
                     )}
+                    {d.sessions.some((p) => p.unmatched) && <div className="text-destructive">Check punches</div>}
                     {(d.worked != null || d.soFar != null) && (
                       <div className="flex justify-between gap-1">
                         <dt className="text-muted-foreground">{d.soFar != null ? "So far" : "Worked"}</dt>

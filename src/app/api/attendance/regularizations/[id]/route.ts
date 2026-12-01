@@ -86,6 +86,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
               ...(clockIn ? { clockInAt: clockIn } : {}),
               ...(clockOut ? { clockOutAt: clockOut } : {}),
               ...(totalMinutes != null ? { totalMinutes } : {}),
+              // the corrected times replace the recorded sessions
+              ...(clockIn || clockOut ? { punches: null } : {}),
               source: "manual",
               updatedAt: new Date(),
             } as any,

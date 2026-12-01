@@ -31,7 +31,7 @@ export type AttRow = {
   clock_out_at: string | null;
   total_minutes: number | null;
   /** Every clock-in/out session of the day (first in / last out are the editable cells). */
-  punches?: Array<{ in: string; out: string | null }> | null;
+  punches?: Array<{ in: string; out: string | null; unmatched?: string }> | null;
   note: string | null;
   source?: string | null;
   is_late?: boolean;
@@ -296,6 +296,11 @@ export function AttendanceTable({ rows, canManage, toolbar }: { rows: AttRow[]; 
                   {r.punches && r.punches.length > 1 && (
                     <div className="mt-1 text-[10px] text-muted-foreground whitespace-nowrap" title="All clock-in / clock-out sessions that day">
                       {r.punches.map((p) => `${hhmm(p.in)}–${p.out ? hhmm(p.out) : "now"}`).join(" · ")}
+                    </div>
+                  )}
+                  {r.punches?.some((p) => p.unmatched) && (
+                    <div className="text-[10px] text-destructive whitespace-nowrap">
+                      Check: extra punch at {r.punches.filter((p) => p.unmatched).map((p) => hhmm(p.unmatched as string)).join(", ")}
                     </div>
                   )}
                 </td>

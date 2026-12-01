@@ -6,6 +6,7 @@ import { requireSession } from "@/lib/auth/session";
 import { can } from "@/lib/auth/rbac";
 import { dateRangeCond } from "@/lib/filters/date-range";
 import { ClockWidget } from "@/components/attendance/ClockWidget";
+import { AttendanceReportButton } from "@/components/attendance/AttendanceReportButton";
 import { AttendanceTable } from "@/components/attendance/AttendanceTable";
 import { AttendanceToolbar } from "@/components/attendance/AttendanceToolbar";
 import { ATTENDANCE_STATUS_LABELS, computeAttendanceFlags } from "@/lib/attendance/policy";
@@ -126,6 +127,7 @@ export default async function AttendancePage({
           </h1>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
+          <AttendanceReportButton />
           <Link href="/dashboard/attendance/regularizations" className="btn-secondary text-xs">
             <ClipboardCheck className="size-3.5" /> Corrections
           </Link>

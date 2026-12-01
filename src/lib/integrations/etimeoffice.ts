@@ -15,7 +15,8 @@ import { withTenant, type Tx } from "@/db/client";
 import { tenantIntegrations } from "@/db/schema/tenant_integrations";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { istDay } from "@/lib/dates/ist";
-import { summarise } from "@/lib/attendance/punches";
+import { closeSessions, dayClosed, summarise } from "@/lib/attendance/punches";
+import { loadAttendancePolicy } from "@/lib/attendance/settings";
 import {
   catchUpFrom,
   codeKey,
@@ -135,6 +136,7 @@ export type SyncResult = {
 
 async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: EtimeDay[]): Promise<SyncResult> {
   const people = await loadPeople(tx, tenantId);
+  const policy = await loadAttendancePolicy(tx, tenantId);
   const unmatched = new Map<string, { code: string; name: string }>();
   let matched = 0;
   let updated = 0;
@@ -147,13 +149,16 @@ async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: Etime
       continue;
     }
     matched++;
-    const sessions = d.sessions ?? [{ in: d.inAt, out: d.outAt }];
+    // Once the day is over (a few hours after office end) the last punch counts as the clock out.
+    const read = d.sessions ?? [{ in: d.inAt, out: d.outAt }];
+    const sessions = d.sessions && dayClosed(d.day, policy.workEnd) ? closeSessions(read) : read;
     const punches = JSON.stringify(sessions);
+    const outAt = d.sessions ? sessions[sessions.length - 1].out : d.outAt;
     const total = d.sessions ? summarise(sessions).totalMinutes : d.workMinutes;
     const r = await tx.execute(sql`
       INSERT INTO attendance (tenant_id, employee_user_id, attendance_date, status, punches, clock_in_at, clock_out_at, total_minutes, source)
       VALUES (${tenantId}::uuid, ${userId}::uuid, ${d.day}::date, 'present', ${punches}::jsonb,
-              ${d.inAt}::timestamptz, ${d.outAt}::timestamptz, ${total}, 'etimeoffice')
+              ${d.inAt}::timestamptz, ${outAt}::timestamptz, ${total}, 'etimeoffice')
       ON CONFLICT (tenant_id, employee_user_id, attendance_date) DO UPDATE SET
         status = 'present',
         punches = EXCLUDED.punches,
