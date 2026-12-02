@@ -15,6 +15,7 @@ import { requireAny } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { presignedPutUrl } from "@/lib/storage/s3";
 import { getDriveConfig, MAX_DRIVE_UPLOAD_BYTES } from "@/lib/integrations/google-drive";
+import { formatMb } from "@/lib/integrations/drive-limits";
 
 export const dynamic = "force-dynamic";
 
@@ -37,9 +38,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Only video files can be sent to Google Drive from here." }, { status: 400 });
     }
     if (size > MAX_DRIVE_UPLOAD_BYTES) {
-      const mb = Math.round(MAX_DRIVE_UPLOAD_BYTES / 1024 / 1024);
       return NextResponse.json(
-        { error: `This video is larger than ${mb} MB. Upload it to Google Drive yourself and paste the link instead.`, code: "too_large" },
+        { error: `This video is larger than ${formatMb(MAX_DRIVE_UPLOAD_BYTES)}. Upload it to Google Drive yourself and paste the link instead.`, code: "too_large" },
         { status: 413 }
       );
     }
@@ -53,7 +53,8 @@ export async function POST(req: NextRequest) {
 
     const safe = fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
     const key = `tenants/${session.tenantId}/drive-staging/${Date.now()}-${safe}`;
-    const url = await presignedPutUrl(key, contentType, 3600);
+    // Six hours: a 2 GB video on an ordinary office connection needs well over the old one.
+    const url = await presignedPutUrl(key, contentType, 6 * 3600);
     return NextResponse.json({ url, key });
   } catch (err: any) {
     return handleApiError(err);

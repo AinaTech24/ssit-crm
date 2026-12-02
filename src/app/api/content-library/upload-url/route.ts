@@ -47,7 +47,8 @@ export async function POST(req: NextRequest) {
     const key = platformAdmin
       ? `library/${Date.now()}-${safe}`
       : `tenants/${session.tenantId}/library/${Date.now()}-${safe}`;
-    const url = await presignedPutUrl(key, parse.data.contentType, 600);
+    // An hour: large files (videos) on a slow connection take longer than ten minutes to send.
+    const url = await presignedPutUrl(key, parse.data.contentType, 3600);
     const region = process.env.S3_REGION ?? "ap-south-1";
     const publicUrl = url.startsWith("/api/upload-local")
       ? url

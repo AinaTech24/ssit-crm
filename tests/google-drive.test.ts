@@ -29,7 +29,7 @@ describe("google drive hand-off", () => {
     expect(cleanBaseUrl("crm.equitywala.com")).toBeNull();
     expect(cleanBaseUrl("https://crm.equitywala.com/dashboard")).toBe("https://crm.equitywala.com");
   });
-  it("has a 500 MB ceiling", () => {
-    expect(MAX_DRIVE_UPLOAD_BYTES).toBe(500 * 1024 * 1024);
+  it("has a 2 GB ceiling", () => {
+    expect(MAX_DRIVE_UPLOAD_BYTES).toBe(2 * 1024 * 1024 * 1024);
   });
 });

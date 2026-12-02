@@ -62,12 +62,20 @@ async function run(tenantId: string, id: string): Promise<void> {
     if (!cfg?.refreshToken) throw new Error("Google Drive is not connected. Connect it in Settings → Google Drive.");
 
     await mark(tenantId, id, { status: "uploading", attempts: row.attempts + 1, error: null });
-    const out = await copyStoredFileToDrive(cfg, {
-      storageKey: row.storageKey,
-      fileName: row.fileName,
-      contentType: row.contentType ?? "application/octet-stream",
-      folderDate: String(row.folderDate).slice(0, 10),
-    });
+    // Touch the row every ~40 MB: a big copy must not be mistaken for a dead one (see STALE_MS).
+    let pieces = 0;
+    const out = await copyStoredFileToDrive(
+      cfg,
+      {
+        storageKey: row.storageKey,
+        fileName: row.fileName,
+        contentType: row.contentType ?? "application/octet-stream",
+        folderDate: String(row.folderDate).slice(0, 10),
+      },
+      async () => {
+        if (++pieces % 5 === 0) await mark(tenantId, id, {}).catch(() => {});
+      }
+    );
     // Remember the root folder so later files skip the lookup.
     if (out.newRootFolderId) {
       await withTenant(tenantId, (tx) => saveDriveConfig(tx, tenantId, { ...cfg, rootFolderId: out.newRootFolderId }));

@@ -230,7 +230,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  */
 export async function copyStoredFileToDrive(
   cfg: DriveConfig,
-  input: { storageKey: string; fileName: string; contentType: string; folderDate: string }
+  input: { storageKey: string; fileName: string; contentType: string; folderDate: string },
+  /** Called as the copy moves along, so a long copy keeps saying it is alive. */
+  onProgress?: (sentBytes: number, totalBytes: number) => void | Promise<void>
 ): Promise<{ fileId: string; url: string; folder: string; newRootFolderId?: string }> {
   const size = await objectSize(input.storageKey);
   if (size == null) throw new Error("The uploaded file is no longer in storage - upload it again.");
@@ -300,6 +302,7 @@ export async function copyStoredFileToDrive(
     }
     if (!ok) throw new Error("The connection to Google Drive kept failing - try again in a few minutes.");
     sent = end + 1;
+    await onProgress?.(sent, size);
   }
 
   if (!last?.id) throw new Error("Google Drive did not confirm the file.");
