@@ -2,7 +2,7 @@ import { handleApiError } from "@/lib/api/error-handler";
 /**
  * POST /api/drive/upload-url   { fileName, contentType, size }
  *
- * Step 1 of "upload a video to Google Drive from the CRM": checks Drive is connected and the file is
+ * Step 1 of "upload a file (video, or any content file for the library) to Google Drive from the CRM": checks Drive is connected and the file is
  * within the limit, then returns a presigned URL so the browser PUTs the file straight into our
  * storage (it never passes through this server). Step 2 is POST /api/drive/uploads.
  */
@@ -15,7 +15,7 @@ import { requireAny } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { presignedPutUrl } from "@/lib/storage/s3";
 import { getDriveConfig, MAX_DRIVE_UPLOAD_BYTES } from "@/lib/integrations/google-drive";
-import { formatMb } from "@/lib/integrations/drive-limits";
+import { allowedForDrive, formatMb } from "@/lib/integrations/drive-limits";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +23,8 @@ const Body = z.object({
   fileName: z.string().min(1).max(300),
   contentType: z.string().min(1).max(120),
   size: z.number().int().positive(),
+  /** "video": the Social Media Tracker (videos only). "any": the content library (images, PDFs, videos...). */
+  kind: z.enum(["video", "any"]).default("video"),
 });
 
 export async function POST(req: NextRequest) {
@@ -32,14 +34,17 @@ export async function POST(req: NextRequest) {
     await assertActiveLicense(session.tenantId, session.roles);
     const parsed = Body.safeParse(await req.json().catch(() => ({})));
     if (!parsed.success) return NextResponse.json({ error: "invalid body" }, { status: 400 });
-    const { fileName, contentType, size } = parsed.data;
+    const { fileName, contentType, size, kind } = parsed.data;
 
-    if (!contentType.startsWith("video/")) {
-      return NextResponse.json({ error: "Only video files can be sent to Google Drive from here." }, { status: 400 });
+    if (!allowedForDrive(contentType, fileName, kind)) {
+      return NextResponse.json(
+        { error: kind === "video" ? "Only video files can be sent to Google Drive from here." : "This kind of file cannot be sent to Google Drive from here. Use an image, PDF, document, audio or video." },
+        { status: 400 }
+      );
     }
     if (size > MAX_DRIVE_UPLOAD_BYTES) {
       return NextResponse.json(
-        { error: `This video is larger than ${formatMb(MAX_DRIVE_UPLOAD_BYTES)}. Upload it to Google Drive yourself and paste the link instead.`, code: "too_large" },
+        { error: `This file is larger than ${formatMb(MAX_DRIVE_UPLOAD_BYTES)}. Upload it to Google Drive yourself and paste the link instead.`, code: "too_large" },
         { status: 413 }
       );
     }

@@ -228,6 +228,20 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * 8 MiB pieces over Google's resumable upload (each piece retried). Resolves with the Drive file
  * id and link only after Drive reports the final size equal to the stored size.
  */
+/** "Anyone with the link can view" - so a file can be previewed in the library and sent to clients. */
+export async function shareFileWithLink(cfg: DriveConfig, fileId: string): Promise<void> {
+  const token = await accessToken(cfg);
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ role: "reader", type: "anyone", allowFileDiscovery: false }),
+  });
+  if (!res.ok) {
+    const j: any = await res.json().catch(() => ({}));
+    throw new Error(j?.error?.message || `HTTP ${res.status}`);
+  }
+}
+
 export async function copyStoredFileToDrive(
   cfg: DriveConfig,
   input: { storageKey: string; fileName: string; contentType: string; folderDate: string },

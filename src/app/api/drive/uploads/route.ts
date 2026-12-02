@@ -28,6 +28,8 @@ const Body = z.object({
   source: z.enum(["social_tracker", "content_library"]).default("social_tracker"),
   /** The day the month folder is chosen from (a post's date); defaults to today. */
   folderDate: z.string().refine(isIsoDate, "Use a valid date").optional(),
+  /** Content library only: share the Drive file as "anyone with the link can view". */
+  sharePublic: z.boolean().default(false),
 });
 
 export async function POST(req: NextRequest) {
@@ -45,7 +47,7 @@ export async function POST(req: NextRequest) {
     }
     const size = await objectSize(b.key);
     if (size == null) return NextResponse.json({ error: "The upload did not reach storage - please upload the video again." }, { status: 400 });
-    if (size > MAX_DRIVE_UPLOAD_BYTES) return NextResponse.json({ error: "This video is larger than the limit." }, { status: 413 });
+    if (size > MAX_DRIVE_UPLOAD_BYTES) return NextResponse.json({ error: "This file is larger than the limit." }, { status: 413 });
 
     const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
     const row = await withTenant(session.tenantId, async (tx) => {
@@ -60,6 +62,7 @@ export async function POST(req: NextRequest) {
           sizeBytes: size,
           storageKey: b.key,
           folderDate: b.folderDate ?? today,
+          sharePublic: b.source === "content_library" && b.sharePublic,
           status: "pending",
         })
         .returning({ id: driveUploads.id });

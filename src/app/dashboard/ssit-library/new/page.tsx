@@ -235,16 +235,23 @@ export default function NewCustomAssetPage() {
           )}
         </label>
         <div className="space-y-1">
-          <div className="text-xs font-medium">Video? Send it to Google Drive</div>
+          <div className="text-xs font-medium">Or send it to Google Drive (image, PDF, video…)</div>
           <DriveVideoUploader
             source="content_library"
-            onDone={(url) => {
-              set("fileUrl", url);
-              set("type", "video");
+            kind="any"
+            shareOption
+            label="Upload to Google Drive"
+            onDone={(url, info) => {
+              setForm((s) => ({
+                ...s,
+                fileUrl: url,
+                type: info.assetType,
+                thumbnailUrl: info.thumbnailUrl ?? (info.assetType === "image" ? url : s.thumbnailUrl),
+              }));
             }}
           />
           <div className="text-[11px] text-muted-foreground">
-            The video is copied to the firm&apos;s Google Drive (month folder) and its Drive link is filled in below as the file URL.
+            The file is copied to the firm&apos;s Google Drive (month folder). Its link fills in below, and the type is set from the file.
           </div>
         </div>
         <div className="flex items-center gap-2 text-[11px] text-muted-foreground">

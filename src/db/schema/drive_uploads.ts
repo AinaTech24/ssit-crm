@@ -1,4 +1,4 @@
-import { bigint, date, index, integer, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, date, index, integer, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { id, tenantId } from "./_shared";
 import { tenants } from "./tenants";
 import { users } from "./users";
@@ -28,6 +28,8 @@ export const driveUploads = pgTable(
     driveFileId: text("drive_file_id"),
     driveUrl: text("drive_url"),
     driveFolder: text("drive_folder"),
+    /** Share the file as "anyone with the link can view" once it is in Drive (content library). */
+    sharePublic: boolean("share_public").notNull().default(false),
     error: text("error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

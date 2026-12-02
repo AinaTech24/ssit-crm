@@ -11,7 +11,7 @@
 import { and, eq } from "drizzle-orm";
 import { withTenant } from "@/db/client";
 import { driveUploads } from "@/db/schema";
-import { copyStoredFileToDrive, getDriveConfig, saveDriveConfig } from "@/lib/integrations/google-drive";
+import { copyStoredFileToDrive, getDriveConfig, saveDriveConfig, shareFileWithLink } from "@/lib/integrations/google-drive";
 import { deleteObject } from "@/lib/storage/s3";
 
 const MAX_PARALLEL = 2;
@@ -80,13 +80,23 @@ async function run(tenantId: string, id: string): Promise<void> {
     if (out.newRootFolderId) {
       await withTenant(tenantId, (tx) => saveDriveConfig(tx, tenantId, { ...cfg, rootFolderId: out.newRootFolderId }));
     }
+    // A file for the content library is shared by link, so it can be previewed and sent to clients. If Drive
+    // refuses, the file is still in Drive: the upload is done, with the reason kept for the screen to show.
+    let shareNote: string | null = null;
+    if (row.sharePublic) {
+      try {
+        await shareFileWithLink(cfg, out.fileId);
+      } catch (e: any) {
+        shareNote = `Uploaded, but Google would not make the link public: ${String(e?.message ?? e).slice(0, 200)}`;
+      }
+    }
     // Drive has confirmed the whole file: record it FIRST, then drop our copy.
     await mark(tenantId, id, {
       status: "done",
       driveFileId: out.fileId,
       driveUrl: out.url,
       driveFolder: out.folder,
-      error: null,
+      error: shareNote,
       finishedAt: new Date(),
     });
     await deleteObject(row.storageKey).catch(() => {});

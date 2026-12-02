@@ -15,13 +15,24 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, CloudUpload, Loader2, RotateCcw } from "lucide-react";
-import { MAX_DRIVE_UPLOAD_BYTES, formatMb } from "@/lib/integrations/drive-limits";
+import { DRIVE_ACCEPT, MAX_DRIVE_UPLOAD_BYTES, allowedForDrive, assetTypeOf, driveLinks, formatMb, type DriveKind } from "@/lib/integrations/drive-limits";
+
+/** What the caller learns when a file is in Drive. */
+export type DriveDone = {
+  /** The link to store: the Drive page, or direct links when shared. */
+  url: string;
+  thumbnailUrl?: string;
+  /** The content library's kind of asset (image, pdf, video...). */
+  assetType: string;
+  fileName: string;
+  shared: boolean;
+};
 
 type Phase =
   | { kind: "idle" }
   | { kind: "sending"; pct: number; name: string }
   | { kind: "copying"; name: string; id: string }
-  | { kind: "done"; name: string; folder: string | null }
+  | { kind: "done"; name: string; folder: string | null; note?: string | null }
   | { kind: "error"; message: string; retryId?: string; name?: string };
 
 /** PUT the file with progress, retrying twice if the network drops. */
@@ -58,13 +69,22 @@ export function DriveVideoUploader({
   folderDate,
   onDone,
   disabled,
+  kind = "video",
+  label,
+  shareOption = false,
 }: {
   source?: "social_tracker" | "content_library";
   /** yyyy-mm-dd - the month folder in Drive follows this (the post's date). */
   folderDate?: string;
-  onDone: (driveUrl: string) => void;
+  onDone: (driveUrl: string, info: DriveDone) => void;
   disabled?: boolean;
+  /** "video" takes videos only; "any" also images, PDFs and documents. */
+  kind?: DriveKind;
+  label?: string;
+  /** Offer "anyone with the link can view" (content library: so it can be previewed and sent to clients). */
+  shareOption?: boolean;
 }) {
+  const [share, setShare] = useState(true);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const inputRef = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
@@ -85,8 +105,10 @@ export function DriveVideoUploader({
       try {
         const j = await fetch(`/api/drive/uploads/${id}`, { cache: "no-store" }).then((r) => r.json());
         if (j.status === "done" && j.driveUrl) {
-          setPhase({ kind: "done", name, folder: j.driveFolder ?? null });
-          onDone(String(j.driveUrl));
+          setPhase({ kind: "done", name, folder: j.driveFolder ?? null, note: j.note ?? null });
+          const type = String(j.contentType ?? "");
+          const links = driveLinks({ fileId: String(j.driveFileId ?? ""), webViewLink: String(j.driveUrl), contentType: type, fileName: name, shared: !!j.shared });
+          onDone(links.fileUrl, { url: links.fileUrl, thumbnailUrl: links.thumbnailUrl, assetType: assetTypeOf(type, name), fileName: name, shared: !!j.shared });
           return;
         }
         if (j.status === "failed") {
@@ -101,8 +123,12 @@ export function DriveVideoUploader({
   }
 
   async function pick(file: File) {
+    if (!allowedForDrive(file.type || "", file.name, kind)) {
+      setPhase({ kind: "error", message: kind === "video" ? "Choose a video file." : "Choose an image, PDF, document, audio or video file." });
+      return;
+    }
     if (file.size > MAX_DRIVE_UPLOAD_BYTES) {
-      setPhase({ kind: "error", message: `This video is ${formatMb(file.size)}. The limit is ${formatMb(MAX_DRIVE_UPLOAD_BYTES)} - upload it to Google Drive yourself and paste the link.` });
+      setPhase({ kind: "error", message: `This file is ${formatMb(file.size)}. The limit is ${formatMb(MAX_DRIVE_UPLOAD_BYTES)} - upload it to Google Drive yourself and paste the link.` });
       return;
     }
     setPhase({ kind: "sending", pct: 0, name: file.name });
@@ -110,7 +136,7 @@ export function DriveVideoUploader({
       const pre = await fetch("/api/drive/upload-url", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ fileName: file.name, contentType: file.type || "video/mp4", size: file.size }),
+        body: JSON.stringify({ fileName: file.name, contentType: file.type || (kind === "video" ? "video/mp4" : "application/octet-stream"), size: file.size, kind }),
       });
       const pj = await pre.json().catch(() => ({}));
       if (!pre.ok) {
@@ -121,7 +147,14 @@ export function DriveVideoUploader({
       const q = await fetch("/api/drive/uploads", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ key: pj.key, fileName: file.name, contentType: file.type || "video/mp4", source, folderDate }),
+        body: JSON.stringify({
+          key: pj.key,
+          fileName: file.name,
+          contentType: file.type || (kind === "video" ? "video/mp4" : "application/octet-stream"),
+          source,
+          folderDate,
+          sharePublic: shareOption && share,
+        }),
       });
       const qj = await q.json().catch(() => ({}));
       if (!q.ok) {
@@ -151,7 +184,7 @@ export function DriveVideoUploader({
       <input
         ref={inputRef}
         type="file"
-        accept="video/*"
+        accept={DRIVE_ACCEPT[kind]}
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -166,8 +199,14 @@ export function DriveVideoUploader({
         className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-secondary disabled:opacity-50"
       >
         {busy ? <Loader2 className="size-3.5 animate-spin" /> : <CloudUpload className="size-3.5" />}
-        Upload video to Google Drive
+        {label ?? (kind === "video" ? "Upload video to Google Drive" : "Upload to Google Drive")}
       </button>
+      {shareOption && (
+        <label className="flex items-start gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+          <input type="checkbox" className="size-3.5 rounded mt-px" checked={share} disabled={busy} onChange={(e) => setShare(e.target.checked)} />
+          <span>Anyone with the link can view it (needed to preview it here and send it to clients)</span>
+        </label>
+      )}
 
       {phase.kind === "sending" && (
         <div className="space-y-1">
@@ -187,6 +226,7 @@ export function DriveVideoUploader({
           <CheckCircle2 className="size-3.5" /> {phase.name} is in Google Drive{phase.folder ? ` (${phase.folder})` : ""}. The link is filled in.
         </div>
       )}
+      {phase.kind === "done" && phase.note && <div className="text-[11px] text-amber-700">{phase.note}</div>}
       {phase.kind === "error" && (
         <div className="text-[11px] text-destructive flex items-center gap-2 flex-wrap">
           <span>{phase.message}</span>
