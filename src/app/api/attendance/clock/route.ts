@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
         if ((cur.rows[0] as { clock_out_ip?: string | null }).clock_out_ip || punches.some((p) => p.outVia === "crm")) {
           return { error: "You have already clocked out today." };
         }
-        if (!isClockedIn(punches)) return { error: "You are already clocked out for today." };
+        // Still in: this ends the running session. Already out on the machine: the day's end moves to now.
         punches[punches.length - 1] = { ...punches[punches.length - 1], out: now, outVia: "crm" };
       }
       const s = summarise(punches);

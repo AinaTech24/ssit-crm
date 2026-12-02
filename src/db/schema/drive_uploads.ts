@@ -30,6 +30,8 @@ export const driveUploads = pgTable(
     driveFolder: text("drive_folder"),
     /** Share the file as "anyone with the link can view" once it is in Drive (content library). */
     sharePublic: boolean("share_public").notNull().default(false),
+    /** Direct uploads: Google's one-off resumable address the browser sends the file to. Cleared when done. */
+    sessionUrl: text("session_url"),
     error: text("error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

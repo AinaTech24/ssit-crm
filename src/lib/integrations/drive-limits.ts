@@ -1,10 +1,11 @@
 /** Safe to import from browser code (no server dependencies). */
 
 /**
- * Largest file the CRM will take (2 GB). Above this the person uploads to Drive themselves and pastes the link.
- * Google Drive itself accepts far more; this keeps one upload from tying up the server for hours.
+ * Files go from the browser straight to Google Drive with no size limit of ours. This ceiling (5 GB, the most a
+ * single storage upload allows) applies only to the fallback that stages a file in the CRM's storage when the
+ * browser cannot reach Google directly.
  */
-export const MAX_DRIVE_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_DRIVE_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024;
 
 export const formatMb = (bytes: number) =>
   bytes >= 1024 * 1024 * 1024 ? `${(bytes / 1024 / 1024 / 1024).toFixed(1).replace(/\.0$/, "")} GB` : `${Math.round(bytes / 1024 / 1024)} MB`;

@@ -33,7 +33,7 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** The
   const running = isClockedIn(sessions);
   const usedOut = !!today?.crm_out || sessions.some((s) => s.outVia === "crm");
   const canIn = !readOnly && sessions.length === 0;
-  const canOut = !readOnly && running && !usedOut;
+  const canOut = !readOnly && sessions.length > 0 && !usedOut;
 
   /** Best-effort browser geolocation (3s timeout); resolves null if denied. */
   function getGeo(): Promise<{ lat: number; lng: number } | null> {
@@ -82,17 +82,29 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** The
                 ? "Away from the office? Clock in here."
                 : canOut
                   ? "Finishing away from the office? Clock out here."
-                  : "Clock in opens again tomorrow"}
+                  : usedOut
+                    ? "Clocked out. Clock in opens again tomorrow."
+                    : "Clock in opens again tomorrow"}
           </span>
-          {canIn && (
-            <button onClick={() => punch("in")} disabled={busy} className="btn-primary text-sm inline-flex items-center gap-1">
-              {busy ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" />} Clock in
-            </button>
-          )}
-          {canOut && (
-            <button onClick={() => punch("out")} disabled={busy} className="btn-accent text-sm inline-flex items-center gap-1">
-              {busy ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />} Clock out
-            </button>
+          {!readOnly && (
+            <>
+              <button
+                onClick={() => punch("in")}
+                disabled={busy || !canIn}
+                title={canIn ? "Clock in (once a day)" : "You have already clocked in today"}
+                className="btn-primary text-sm inline-flex items-center gap-1 disabled:opacity-40"
+              >
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" />} Clock in
+              </button>
+              <button
+                onClick={() => punch("out")}
+                disabled={busy || !canOut}
+                title={canOut ? "Clock out (once a day)" : usedOut ? "You have already clocked out today" : "Clock in first"}
+                className="btn-accent text-sm inline-flex items-center gap-1 disabled:opacity-40"
+              >
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />} Clock out
+              </button>
+            </>
           )}
         </div>
       </div>

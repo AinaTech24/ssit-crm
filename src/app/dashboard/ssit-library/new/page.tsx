@@ -48,6 +48,8 @@ export default function NewCustomAssetPage() {
     tagsCsv: "",
   });
   const [uploading, setUploading] = useState(false);
+  // A video chosen with "Upload from your computer" is handed to the Google Drive box: videos are not kept in the CRM.
+  const [driveFile, setDriveFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -56,8 +58,19 @@ export default function NewCustomAssetPage() {
   }
 
   async function handleFilePicked(file: File) {
-    setUploading(true);
     setErr(null);
+    if (file.type.startsWith("video/")) {
+      const status = await fetch("/api/drive/status", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+      if (!status?.connected) {
+        setErr("Videos are saved to Google Drive, not in the CRM. Ask an owner or admin to connect Google Drive in Settings -> Google Drive first.");
+        return;
+      }
+      setDriveFile(file);
+      return;
+    }
+    setUploading(true);
     try {
       // 1. Get presigned URL
       const presign = await fetch("/api/content-library/upload-url", {
@@ -217,7 +230,7 @@ export default function NewCustomAssetPage() {
           <h2 className="section-title">File</h2>
         </div>
         <label className="block">
-          <div className="text-xs font-medium mb-1">Upload from your computer</div>
+          <div className="text-xs font-medium mb-1">Upload from your computer (videos go straight to Google Drive)</div>
           <input
             type="file"
             accept="image/*,application/pdf,.ppt,.pptx,.doc,.docx,.md,video/*,audio/*"
@@ -239,6 +252,7 @@ export default function NewCustomAssetPage() {
           <DriveVideoUploader
             source="content_library"
             kind="any"
+            file={driveFile}
             shareOption
             label="Upload to Google Drive"
             onDone={(url, info) => {

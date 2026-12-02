@@ -48,7 +48,7 @@ describe("google drive hand-off", () => {
     expect(driveLinks({ ...base, contentType: "image/png", shared: false })).toEqual({ fileUrl: base.webViewLink });
     expect(driveLinks({ ...base, contentType: "video/mp4", shared: true })).toEqual({ fileUrl: base.webViewLink });
   });
-  it("has a 2 GB ceiling", () => {
-    expect(MAX_DRIVE_UPLOAD_BYTES).toBe(2 * 1024 * 1024 * 1024);
+  it("limits only the fallback that stages a file in the CRM's storage, to what one storage upload allows", () => {
+    expect(MAX_DRIVE_UPLOAD_BYTES).toBe(5 * 1024 * 1024 * 1024);
   });
 });

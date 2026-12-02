@@ -32,8 +32,12 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
 /** A copy that has not reported for this long is dead (process restarted); treat it as failed. */
 const STALE_MS = 25 * 60_000;
 
-export function effectiveStatus(row: { status: string; updatedAt: Date | string | null }): string {
-  if (row.status === "uploading" && row.updatedAt && Date.now() - new Date(row.updatedAt).getTime() > STALE_MS) return "failed";
+/** A direct upload runs in the person's browser, for as long as the file takes; abandoned after a day. */
+const STALE_DIRECT_MS = 24 * 3_600_000;
+
+export function effectiveStatus(row: { status: string; updatedAt: Date | string | null; sessionUrl?: string | null }): string {
+  const limit = row.sessionUrl ? STALE_DIRECT_MS : STALE_MS;
+  if (row.status === "uploading" && row.updatedAt && Date.now() - new Date(row.updatedAt).getTime() > limit) return "failed";
   return row.status;
 }
 

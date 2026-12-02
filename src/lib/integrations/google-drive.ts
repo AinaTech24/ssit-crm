@@ -242,6 +242,65 @@ export async function shareFileWithLink(cfg: DriveConfig, fileId: string): Promi
   }
 }
 
+/**
+ * Direct upload, step 1: make the month folder and open a resumable upload with Google. The returned address
+ * is what the BROWSER sends the file to, piece by piece, so the video never passes through (or is kept by) the
+ * CRM. `origin` is the page's own address: Google only lets a browser use the address when asked that way.
+ */
+export async function startDirectUpload(
+  cfg: DriveConfig,
+  input: { fileName: string; contentType: string; size: number; folderDate: string; origin: string }
+): Promise<{ sessionUrl: string; folder: string; newRootFolderId?: string }> {
+  const token = await accessToken(cfg);
+  const path = monthFolderPath(input.folderDate);
+  let parentId: string | undefined;
+  let rootId: string | undefined;
+  for (let i = 0; i < path.length; i++) {
+    parentId = await ensureFolder(token, path[i], parentId);
+    if (i === 0) rootId = parentId;
+  }
+  const init = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink,size", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json; charset=UTF-8",
+      "x-upload-content-type": input.contentType || "application/octet-stream",
+      "x-upload-content-length": String(input.size),
+      origin: input.origin,
+    },
+    body: JSON.stringify({ name: input.fileName, parents: parentId ? [parentId] : undefined }),
+  });
+  const sessionUrl = init.headers.get("location");
+  if (!init.ok || !sessionUrl) {
+    const j: any = await init.json().catch(() => ({}));
+    throw new Error(`Google Drive would not start the upload: ${j?.error?.message || init.status}`);
+  }
+  return { sessionUrl, folder: path.join(" / "), newRootFolderId: rootId && rootId !== cfg.rootFolderId ? rootId : undefined };
+}
+
+/**
+ * Direct upload, last step: confirm with Google that the whole file arrived (the browser may pass the file id it
+ * saw; otherwise Google is asked about the upload) and read back its link. The size must match what was announced.
+ */
+export async function finishDirectUpload(
+  cfg: DriveConfig,
+  input: { sessionUrl: string; size: number; fileId?: string }
+): Promise<{ fileId: string; url: string }> {
+  const token = await accessToken(cfg);
+  let fileId = input.fileId ?? "";
+  if (!fileId) {
+    const res = await fetch(input.sessionUrl, { method: "PUT", headers: { "content-range": `bytes */${input.size}` } });
+    if (res.status === 308) throw new Error("The upload has not finished - send the whole file, then confirm.");
+    const j: any = await res.json().catch(() => ({}));
+    if (!res.ok || !j?.id) throw new Error(`Google Drive did not confirm the file: ${j?.error?.message || res.status}`);
+    fileId = String(j.id);
+  }
+  const file = await driveJson(token, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,size,webViewLink,trashed`);
+  if (file.trashed) throw new Error("That file is in the Drive bin.");
+  if (file.size != null && Number(file.size) !== input.size) throw new Error("Google Drive holds a different size than was announced - upload the file again.");
+  return { fileId: String(file.id), url: String(file.webViewLink ?? `https://drive.google.com/file/d/${file.id}/view`) };
+}
+
 export async function copyStoredFileToDrive(
   cfg: DriveConfig,
   input: { storageKey: string; fileName: string; contentType: string; folderDate: string },
