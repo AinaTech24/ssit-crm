@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import * as XLSX from "xlsx";
-import { closeSessions, dayClosed, mergeCrmPunches, punchesOf, summarise, type Punch } from "@/lib/attendance/punches";
+import { closeSessions, dayClosed, mergeCrmPunches, punchesOf, storedPunchesOf, summarise, type Punch } from "@/lib/attendance/punches";
 import { buildReportRow, pickColumns, reportTotals, REPORT_COLUMNS } from "@/lib/attendance/report";
 import { reportPdf, reportXlsx } from "@/lib/attendance/report-files";
 import { DEFAULT_ATTENDANCE_POLICY } from "@/lib/attendance/policy";
@@ -52,6 +52,13 @@ describe("clocking in away from the office", () => {
   it("lets an earlier machine punch win and ignores days without a CRM punch", () => {
     expect(mergeCrmPunches([machine("08:50", "18:00")], [crm("10:00")])).toEqual([machine("08:50", "18:00")]);
     expect(mergeCrmPunches([machine("09:00")], [machine("09:30")])).toEqual([machine("09:00")]);
+  });
+  it("keeps a clock out made with no clock in as a time, and the machine's day then ends there", () => {
+    const stored = storedPunchesOf({ clock_in_at: null, clock_out_at: at("19:00") });
+    expect(stored).toEqual([{ in: at("19:00"), out: at("19:00"), outVia: "crm" }]);
+    expect(mergeCrmPunches([machine("09:00")], stored)).toEqual([{ in: at("09:00"), out: at("19:00"), outVia: "crm" }]);
+    expect(storedPunchesOf({ clock_in_at: at("09:00"), clock_out_at: at("18:00") })).toHaveLength(1);
+    expect(storedPunchesOf(undefined)).toEqual([]);
   });
   it("remembers which times came from the CRM", () => {
     expect(punchesOf({ punches: [crm("09:00", "11:00")] })[0]).toMatchObject({ via: "crm", outVia: "crm" });

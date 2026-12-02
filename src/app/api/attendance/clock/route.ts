@@ -4,7 +4,8 @@ import { handleApiError } from "@/lib/api/error-handler";
  *
  * Body: { action: "in" | "out", employeeUserId? }
  *   in  → opens today's row (status=present); refused when the day already has a clock in.
- *   out → closes the running session; total_minutes sums every closed session.
+ *   out → closes the running session (any day with a clock in); with no clock in recorded it just records the time.
+ *         total_minutes sums every closed session.
  *
  * Defaults to the current user; a manager may punch for another employee.
  */
@@ -59,24 +60,26 @@ export async function POST(req: NextRequest) {
          FOR UPDATE
       `);
       const punches = punchesOf(cur.rows[0]);
+      const had = cur.rows[0] as { clock_out_ip?: string | null; clock_out_at?: string | null } | undefined;
       const now = new Date().toISOString();
+      // A clock out with no clock in recorded (forgot to punch in, or the machine's punches have not arrived yet)
+      // is kept as a time only; the machine's punches are combined with it when they come.
+      const outOnly = action === "out" && punches.length === 0;
       if (action === "in") {
         if (punches.length) return { error: "You have already clocked in today. Clock in opens again tomorrow." };
+        if (had?.clock_out_ip || had?.clock_out_at) return { error: "You have already clocked out today." };
         punches.push({ in: now, out: null, via: "crm" });
       } else {
-        if (!punches.length) return { error: "Clock in first." };
-        if ((cur.rows[0] as { clock_out_ip?: string | null }).clock_out_ip || punches.some((p) => p.outVia === "crm")) {
-          return { error: "You have already clocked out today." };
-        }
+        if (had?.clock_out_ip || punches.some((p) => p.outVia === "crm")) return { error: "You have already clocked out today." };
         // Still in: this ends the running session. Already out on the machine: the day's end moves to now.
-        punches[punches.length - 1] = { ...punches[punches.length - 1], out: now, outVia: "crm" };
+        if (punches.length) punches[punches.length - 1] = { ...punches[punches.length - 1], out: now, outVia: "crm" };
       }
       const s = summarise(punches);
       const r = await tx.execute(sql`
         INSERT INTO attendance (tenant_id, employee_user_id, attendance_date, status, punches, clock_in_at, clock_out_at, total_minutes,
                                 clock_in_lat, clock_in_lng, clock_in_ip, clock_out_lat, clock_out_lng, clock_out_ip, source)
-        VALUES (${session.tenantId}::uuid, ${employeeUserId}::uuid, ${today}::date, 'present', ${JSON.stringify(punches)}::jsonb,
-                ${s.clockInAt}::timestamptz, ${s.clockOutAt}::timestamptz, ${s.totalMinutes},
+        VALUES (${session.tenantId}::uuid, ${employeeUserId}::uuid, ${today}::date, 'present', ${outOnly ? null : JSON.stringify(punches)}::jsonb,
+                ${s.clockInAt}::timestamptz, ${(outOnly ? now : s.clockOutAt) as string | null}::timestamptz, ${s.totalMinutes},
                 ${action === "in" ? lat : null}, ${action === "in" ? lng : null}, ${action === "in" ? ip : null},
                 ${action === "out" ? lat : null}, ${action === "out" ? lng : null}, ${action === "out" ? ip : null}, 'clock')
         ON CONFLICT (tenant_id, employee_user_id, attendance_date) DO UPDATE SET

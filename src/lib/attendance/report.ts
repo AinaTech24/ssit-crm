@@ -80,6 +80,7 @@ export function buildReportRow(
   const breaks = sessions.slice(1).reduce((n, s, i) => (sessions[i].out ? n + minutesBetween(sessions[i].out as string, s.in) : n), 0);
   const remarks = [
     inAt && !outAt ? (closed ? "Missing clock out" : "In office") : null,
+    !inAt && outAt ? "Clock in missing" : null,
     sessions.some((s) => s.unmatched) ? "Check punches" : null,
     sessions.some((s) => s.via === "crm") ? "CRM clock in" : null,
     sessions.some((s) => s.outVia === "crm") ? "CRM clock out" : null,

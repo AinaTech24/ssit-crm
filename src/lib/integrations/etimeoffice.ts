@@ -15,7 +15,7 @@ import { withTenant, type Tx } from "@/db/client";
 import { tenantIntegrations } from "@/db/schema/tenant_integrations";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { istDay } from "@/lib/dates/ist";
-import { closeSessions, dayClosed, mergeCrmPunches, punchesOf, summarise } from "@/lib/attendance/punches";
+import { closeSessions, dayClosed, mergeCrmPunches, storedPunchesOf, summarise } from "@/lib/attendance/punches";
 import { loadAttendancePolicy } from "@/lib/attendance/settings";
 import {
   catchUpFrom,
@@ -150,7 +150,7 @@ async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: Etime
     }
     matched++;
     // Anything clocked in the CRM that day (away from the office) is kept alongside the machine's punches.
-    const stored = punchesOf(
+    const stored = storedPunchesOf(
       (
         await tx.execute(sql`
           SELECT punches, clock_in_at, clock_out_at FROM attendance

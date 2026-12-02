@@ -33,7 +33,9 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** The
   const running = isClockedIn(sessions);
   const usedOut = !!today?.crm_out || sessions.some((s) => s.outVia === "crm");
   const canIn = !readOnly && sessions.length === 0;
-  const canOut = !readOnly && sessions.length > 0 && !usedOut;
+  // Open to everyone, once a day, even with no clock in recorded: someone who punched in on the machine and forgot to
+  // punch out (or whose punch has not reached the CRM yet) can still clock out here.
+  const canOut = !readOnly && !usedOut;
 
   /** Best-effort browser geolocation (3s timeout); resolves null if denied. */
   function getGeo(): Promise<{ lat: number; lng: number } | null> {
@@ -49,7 +51,8 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** The
 
   async function punch(action: "in" | "out") {
     const label = action === "in" ? "Clock in" : "Clock out";
-    if (!window.confirm(`${label} now? You can do this only once today.`)) return;
+    const noIn = action === "out" && sessions.length === 0;
+    if (!window.confirm(`${label} now? You can do this only once today.${noIn ? " No clock in is recorded for you today yet; the time will be saved as your clock out." : ""}`)) return;
     setBusy(true);
     try {
       const geo = await getGeo();
@@ -81,7 +84,7 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** The
               : canIn
                 ? "Away from the office? Clock in here."
                 : canOut
-                  ? "Finishing away from the office? Clock out here."
+                  ? "Forgot to clock out, or finishing away from the office? Clock out here."
                   : usedOut
                     ? "Clocked out. Clock in opens again tomorrow."
                     : "Clock in opens again tomorrow"}
@@ -99,7 +102,7 @@ export function ClockWidget({ today, readOnly = false }: { today: Today; /** The
               <button
                 onClick={() => punch("out")}
                 disabled={busy || !canOut}
-                title={canOut ? "Clock out (once a day)" : usedOut ? "You have already clocked out today" : "Clock in first"}
+                title={canOut ? "Clock out (once a day)" : "You have already clocked out today"}
                 className="btn-accent text-sm inline-flex items-center gap-1 disabled:opacity-40"
               >
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />} Clock out

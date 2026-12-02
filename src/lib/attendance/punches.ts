@@ -86,6 +86,18 @@ export function punchesOf(input: object | null | undefined): Punch[] {
   return [];
 }
 
+/**
+ * The day's sessions as stored, plus a clock out made in the CRM when no clock in was recorded (forgot to punch in,
+ * or the machine's punches had not arrived yet): that is kept only as a time, which the machine's punches are
+ * later combined with.
+ */
+export function storedPunchesOf(row: (object & { clock_in_at?: string | Date | null; clock_out_at?: string | Date | null }) | null | undefined): Punch[] {
+  const sessions = punchesOf(row);
+  if (sessions.length || !row?.clock_out_at || row.clock_in_at) return sessions;
+  const at = iso(row.clock_out_at);
+  return [{ in: at, out: at, outVia: "crm" }];
+}
+
 export function minutesBetween(a: string, b: string): number {
   return Math.max(0, Math.round((new Date(b).getTime() - new Date(a).getTime()) / 60000));
 }
