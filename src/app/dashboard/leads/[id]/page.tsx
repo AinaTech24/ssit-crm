@@ -404,7 +404,8 @@ export default async function LeadDetailPage({ params }: { params: Promise<{ id:
           canView
           canUpload={
             can(session.roles, "lead.edit.all", session.permissions) ||
-            can(session.roles, "lead.edit.assigned", session.permissions)
+            can(session.roles, "lead.edit.assigned", session.permissions) ||
+            (l as any).ownerId === session.userId
           }
         />
       </RelatedListSection>

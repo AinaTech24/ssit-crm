@@ -56,7 +56,7 @@ export function fmtSize(b: number | null | undefined): string {
  * repeated `files` field. Returns the created rows; throws with the API's
  * message so the caller can surface it.
  */
-export async function uploadAttachments(basePath: string, files: File[]): Promise<Attachment[]> {
+export async function uploadAttachments(basePath: string, files: File[], onResponse?: (body: any) => void): Promise<Attachment[]> {
   if (files.length === 0) return [];
   const out: Attachment[] = [];
   // Chunked so a long pick never trips the per-request file cap, and so a few
@@ -80,6 +80,7 @@ export async function uploadAttachments(basePath: string, files: File[]): Promis
     const res = await fetch(basePath, { method: "POST", body: fd });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j?.error ?? "Upload failed");
+    onResponse?.(j);
     out.push(...(j.attachments ?? (j.attachment ? [j.attachment] : [])));
   }
   return out;
@@ -262,6 +263,7 @@ export function EntityAttachments({
   label = "Attachments",
   readOnly,
   maxBytes = MAX_ATTACHMENT_BYTES,
+  onUploaded,
 }: {
   /** e.g. `/api/tasks/<id>/attachments` — no trailing slash. */
   basePath: string;
@@ -269,6 +271,8 @@ export function EntityAttachments({
   readOnly?: boolean;
   /** Per-file ceiling; defaults to 25 MB. */
   maxBytes?: number;
+  /** Called with each upload response body (tasks use it to learn the file was sent for approval). */
+  onUploaded?: (body: any) => void;
 }) {
   const toast = useToast();
   const [items, setItems] = useState<Attachment[] | null>(null);
@@ -300,9 +304,17 @@ export function EntityAttachments({
     if (ok.length === 0) return;
     setBusy(true);
     try {
-      const created = await uploadAttachments(basePath, ok);
+      let sentForApproval = false;
+      const created = await uploadAttachments(basePath, ok, (body) => {
+        if (body?.submittedForApproval) sentForApproval = true;
+        onUploaded?.(body);
+      });
       setItems((prev) => [...created, ...(prev ?? [])]);
-      toast.success(created.length === 1 ? "File attached" : `${created.length} files attached`);
+      toast.success(
+        sentForApproval
+          ? "File attached and sent for approval"
+          : created.length === 1 ? "File attached" : `${created.length} files attached`
+      );
     } catch (e: any) {
       toast.error(e?.message ?? "Upload failed");
     } finally {

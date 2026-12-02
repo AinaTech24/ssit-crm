@@ -291,7 +291,9 @@ export async function POST(req: NextRequest) {
         relatedLeadId: body.relatedLeadId ?? null,
         relatedServiceRequestId: body.relatedServiceRequestId ?? null,
         relatedMeetingId: body.relatedMeetingId ?? null,
-        department: body.department ?? (body.contentKind || toMarketing ? "marketing" : null),
+        // Marketing work always carries the marketing flow (sign-off, large creatives), even if
+        // the form had another department picked.
+        department: body.contentKind || toMarketing ? "marketing" : (body.department ?? null),
         type: body.contentKind ? "marketing_content" : body.activityKind ? "other_activity" : body.type,
         title: body.title,
         description: body.description,

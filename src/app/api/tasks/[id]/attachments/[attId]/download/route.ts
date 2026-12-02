@@ -12,6 +12,7 @@ import { requireSession } from "@/lib/auth/session";
 import { can, requireAny } from "@/lib/auth/rbac";
 import { tasks, taskAttachments } from "@/db/schema";
 import { getObjectBytes } from "@/lib/storage/s3";
+import { isTaskParticipant } from "@/lib/tasks/access";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -25,12 +26,12 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
     const att = await withTenant(session.tenantId, async (tx) => {
       const [t] = await tx
-        .select({ assigneeId: tasks.assigneeId, createdById: tasks.createdById, approverId: sql<string | null>`${tasks.meta}->>'approverId'` })
+        .select({ assigneeId: tasks.assigneeId, createdById: tasks.createdById, collaboratorIds: tasks.collaboratorIds, approverId: sql<string | null>`${tasks.meta}->>'approverId'` })
         .from(tasks)
         .where(and(eq(tasks.id, id), eq(tasks.tenantId, session.tenantId)))
         .limit(1);
       if (!t) return null;
-      if (!canViewAll && t.assigneeId !== session.userId && t.createdById !== session.userId && t.approverId !== session.userId) return null;
+      if (!canViewAll && !isTaskParticipant(t, session.userId)) return null;
       const [a] = await tx
         .select()
         .from(taskAttachments)

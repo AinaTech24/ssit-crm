@@ -18,13 +18,12 @@ import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { createNotification } from "@/lib/notifications/create";
 import { tasks, taskComments, users } from "@/db/schema";
 import { notifyWatchers } from "@/lib/tasks/watchers";
+import { isTaskParticipant } from "@/lib/tasks/access";
 
 export const dynamic = "force-dynamic";
 
-function ownsTask(task: { assigneeId: string | null; createdById: string | null; approverId?: string | null }, userId: string): boolean {
-  // The named sign-off approver (marketing content) is a participant too.
-  return task.assigneeId === userId || task.createdById === userId || task.approverId === userId;
-}
+// Assignee, creator, named approver and collaborators all take part in the task.
+const ownsTask = isTaskParticipant;
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -35,7 +34,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
     const rows = await withTenant(session.tenantId, async (tx) => {
       const [task] = await tx
-        .select({ assigneeId: tasks.assigneeId, createdById: tasks.createdById, approverId: sql<string | null>`${tasks.meta}->>'approverId'` })
+        .select({ assigneeId: tasks.assigneeId, createdById: tasks.createdById, collaboratorIds: tasks.collaboratorIds, approverId: sql<string | null>`${tasks.meta}->>'approverId'` })
         .from(tasks)
         .where(and(eq(tasks.id, id), eq(tasks.tenantId, session.tenantId)))
         .limit(1);
@@ -76,7 +75,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const outcome = await withTenant(session.tenantId, async (tx) => {
       const [task] = await tx
-        .select({ title: tasks.title, assigneeId: tasks.assigneeId, createdById: tasks.createdById, approverId: sql<string | null>`${tasks.meta}->>'approverId'` })
+        .select({ title: tasks.title, assigneeId: tasks.assigneeId, createdById: tasks.createdById, collaboratorIds: tasks.collaboratorIds, approverId: sql<string | null>`${tasks.meta}->>'approverId'` })
         .from(tasks)
         .where(and(eq(tasks.id, id), eq(tasks.tenantId, session.tenantId)))
         .limit(1);
@@ -129,8 +128,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           meta: { task_id: id, comment_id: inserted.id },
         });
       }
-      // Then the task's assignee + creator (if not already covered / the author).
-      for (const uid of [task.assigneeId, task.createdById]) {
+      // Then everyone on the task - assignee, creator, approver and collaborators (if not already covered / the author).
+      const collaborators = Array.isArray(task.collaboratorIds) ? (task.collaboratorIds as string[]) : [];
+      for (const uid of [task.assigneeId, task.createdById, task.approverId, ...collaborators]) {
         if (!uid || notified.has(uid)) continue;
         notified.add(uid);
         await createNotification(tx, {

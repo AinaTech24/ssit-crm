@@ -18,12 +18,11 @@ import { requireSession } from "@/lib/auth/session";
 import { can, requireAny } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { tasks, taskTimeLogs, users } from "@/db/schema";
+import { isTaskParticipant } from "@/lib/tasks/access";
 
 export const dynamic = "force-dynamic";
 
-function ownsTask(t: { assigneeId: string | null; createdById: string | null }, userId: string): boolean {
-  return t.assigneeId === userId || t.createdById === userId;
-}
+const ownsTask = isTaskParticipant; // assignee, creator, approver and collaborators
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -37,6 +36,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
         .select({
           assigneeId: tasks.assigneeId,
           createdById: tasks.createdById,
+          collaboratorIds: tasks.collaboratorIds,
           estimateMinutes: tasks.estimateMinutes,
           timeSpentMinutes: tasks.timeSpentMinutes,
           startedAt: tasks.startedAt,
@@ -86,7 +86,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const outcome = await withTenant(session.tenantId, async (tx) => {
       const [t] = await tx
-        .select({ assigneeId: tasks.assigneeId, createdById: tasks.createdById, startedAt: tasks.startedAt, timeSpentMinutes: tasks.timeSpentMinutes })
+        .select({ assigneeId: tasks.assigneeId, createdById: tasks.createdById, collaboratorIds: tasks.collaboratorIds, startedAt: tasks.startedAt, timeSpentMinutes: tasks.timeSpentMinutes })
         .from(tasks)
         .where(and(eq(tasks.id, id), eq(tasks.tenantId, session.tenantId)))
         .limit(1);

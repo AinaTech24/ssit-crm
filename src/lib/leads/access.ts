@@ -62,13 +62,21 @@ export async function leadScopeSql(tx: Tx, session: SessionUser, alias = "leads"
 }
 
 export async function loadEditableLead(tx: Tx, session: SessionUser, leadId: string) {
-  requireLeadEdit(session);
+  // Someone who can see leads and is the lead's OWNER may work it (notes, stage,
+  // convert to client...) even when their role/permission list has no lead.edit.*
+  // — a lead assigned to you is yours to work. Everyone else still needs the capability.
+  const mayEdit =
+    can(session.roles, "lead.edit.all", session.permissions) || can(session.roles, "lead.edit.assigned", session.permissions);
+  if (!mayEdit) requireLeadView(session);
   const [lead] = await tx
     .select()
     .from(leads)
     .where(and(eq(leads.id, leadId), eq(leads.tenantId, session.tenantId)))
     .limit(1);
   if (!lead) throw Object.assign(new Error("lead not found"), { status: 404 });
+  if (!mayEdit && lead.ownerId !== session.userId) {
+    throw Object.assign(new Error("forbidden: only the person this lead is assigned to can change it"), { status: 403 });
+  }
   const scope = await resolveSalesDataScope(tx, session);
   if (!(await isInScopeViaOwnerBranch(tx, scope, [lead.ownerId]))) {
     throw Object.assign(

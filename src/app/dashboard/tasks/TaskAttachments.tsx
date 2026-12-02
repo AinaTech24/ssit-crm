@@ -10,12 +10,26 @@
 
 import { EntityAttachments, MAX_MARKETING_ATTACHMENT_BYTES } from "@/components/common/EntityAttachments";
 
-/** `marketing`: creatives (video, reel) get the larger 100 MB ceiling. */
-export function TaskAttachments({ taskId, marketing }: { taskId: string; marketing?: boolean }) {
+/**
+ * `marketing`: creatives (video, reel) get the larger 100 MB ceiling.
+ * `onSentForApproval`: a marketing person's upload was sent to whoever assigned the task.
+ */
+export function TaskAttachments({
+  taskId,
+  marketing,
+  onSentForApproval,
+}: {
+  taskId: string;
+  marketing?: boolean;
+  onSentForApproval?: () => void;
+}) {
   return (
     <EntityAttachments
       basePath={`/api/tasks/${taskId}/attachments`}
       maxBytes={marketing ? MAX_MARKETING_ATTACHMENT_BYTES : undefined}
+      onUploaded={(body) => {
+        if (body?.submittedForApproval) onSentForApproval?.();
+      }}
     />
   );
 }

@@ -19,7 +19,9 @@ import { assertActiveLicense } from "@/lib/auth/license";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { tasks, taskAttachments, users } from "@/db/schema";
 import { putObject } from "@/lib/storage/s3";
-import { MAX_TASK_ATTACHMENT_BYTES, MAX_MARKETING_ATTACHMENT_BYTES } from "@/lib/tasks/marketing-content";
+import { MAX_TASK_ATTACHMENT_BYTES, MAX_MARKETING_ATTACHMENT_BYTES, assignedToMarketing } from "@/lib/tasks/marketing-content";
+import { isTaskParticipant } from "@/lib/tasks/access";
+import { createNotification } from "@/lib/notifications/create";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -31,10 +33,8 @@ const MAX_BYTES = MAX_MARKETING_ATTACHMENT_BYTES;
 // Bound on ONE request, not on a task. The client chunks a larger pick.
 const MAX_FILES_PER_REQUEST = 20;
 
-function ownsTask(t: { assigneeId: string | null; createdById: string | null; approverId?: string | null }, userId: string): boolean {
-  // The named sign-off approver (marketing content) is a participant too.
-  return t.assigneeId === userId || t.createdById === userId || t.approverId === userId;
-}
+// Assignee, creator, named approver and collaborators all take part in the task.
+const ownsTask = isTaskParticipant;
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -44,7 +44,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     const canViewAll = can(session.roles, "task.view.all", session.permissions);
     const rows = await withTenant(session.tenantId, async (tx) => {
       const [t] = await tx
-        .select({ assigneeId: tasks.assigneeId, createdById: tasks.createdById, approverId: sql<string | null>`${tasks.meta}->>'approverId'` })
+        .select({ assigneeId: tasks.assigneeId, createdById: tasks.createdById, collaboratorIds: tasks.collaboratorIds, approverId: sql<string | null>`${tasks.meta}->>'approverId'` })
         .from(tasks)
         .where(and(eq(tasks.id, id), eq(tasks.tenantId, session.tenantId)))
         .limit(1);
@@ -68,7 +68,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { id } = await params;
   try {
     const session = await requireSession();
-    requireAny(session.roles, ["task.edit.all", "task.edit.assigned"], session.permissions);
+    // Someone working the task (assignee, collaborator, approver) may attach even when
+    // their own permission list has no task.edit.* — the per-task check below decides.
+    requireAny(session.roles, ["task.edit.all", "task.edit.assigned", "task.view.all", "task.view.assigned"], session.permissions);
     await assertActiveLicense(session.tenantId, session.roles);
     const canEditAll = can(session.roles, "task.edit.all", session.permissions);
     const clientMeta = clientMetaFromHeaders(req.headers);
@@ -112,9 +114,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         .select({
           assigneeId: tasks.assigneeId,
           createdById: tasks.createdById,
+          collaboratorIds: tasks.collaboratorIds,
           approverId: sql<string | null>`${tasks.meta}->>'approverId'`,
           type: tasks.type,
           department: tasks.department,
+          title: tasks.title,
+          approvalStatus: tasks.approvalStatus,
+          meta: tasks.meta,
         })
         .from(tasks)
         .where(and(eq(tasks.id, id), eq(tasks.tenantId, session.tenantId)))
@@ -122,7 +128,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       if (!t) return "not_found" as const;
       if (!canEditAll && !ownsTask(t, session.userId)) return "forbidden" as const;
 
-      const isMarketingTask = t.type === "marketing_content" || t.department === "marketing";
+      // A task handed to a marketing person by someone else is marketing work whatever
+      // department it was filed under: big creatives allowed, and it goes for sign-off.
+      let assigneeIsMarketing = false;
+      if (t.assigneeId && t.createdById && t.assigneeId !== t.createdById) {
+        const [a] = await tx.select({ roles: users.roles }).from(users).where(and(eq(users.id, t.assigneeId), eq(users.tenantId, session.tenantId))).limit(1);
+        assigneeIsMarketing = assignedToMarketing(a?.roles as string[] | null, t.assigneeId, t.createdById);
+      }
+      const isMarketingTask = t.type === "marketing_content" || t.department === "marketing" || assigneeIsMarketing;
       const cap = isMarketingTask ? MAX_MARKETING_ATTACHMENT_BYTES : MAX_TASK_ATTACHMENT_BYTES;
       const over = staged.find((st) => st.file.size > cap);
       if (over) return { tooBig: `"${over.safeName}" exceeds ${cap / 1024 / 1024} MB` } as const;
@@ -154,8 +167,34 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         after: { attachmentIds: rows.map((r) => r.id), fileNames: staged.map((st) => st.safeName) } as any,
         ...clientMeta,
       });
+
+      // The marketing person attaching their work to a task someone gave them sends it to
+      // whoever assigned it for approval (once Approved it shows as Approved on the task).
+      // Already waiting or already approved: nothing to resend.
+      let submittedForApproval = false;
+      if (isMarketingTask && t.assigneeId === session.userId && t.approvalStatus !== "pending" && t.approvalStatus !== "approved") {
+        const approverId = t.approverId || t.createdById;
+        const patch: Record<string, unknown> = { approvalStatus: "pending", submittedAt: new Date(), requiresApproval: true, updatedAt: new Date() };
+        if (!t.approverId && approverId) patch.meta = { ...((t.meta as Record<string, unknown> | null) ?? {}), approverId };
+        if (t.department !== "marketing") patch.department = "marketing";
+        await tx.update(tasks).set(patch as any).where(and(eq(tasks.id, id), eq(tasks.tenantId, session.tenantId)));
+        submittedForApproval = true;
+        if (approverId && approverId !== session.userId) {
+          const [me] = await tx.select({ name: users.name }).from(users).where(eq(users.id, session.userId)).limit(1);
+          await createNotification(tx, {
+            tenantId: session.tenantId,
+            userId: approverId,
+            kind: "task.approval_requested",
+            title: `Approval needed: ${t.title}`,
+            body: `${me?.name ?? "A teammate"} attached ${staged.length === 1 ? staged[0].safeName : `${staged.length} files`} and sent it for your approval`,
+            severity: "info",
+            linkUrl: "/dashboard/tasks?approval=mine",
+            meta: { task_id: id },
+          });
+        }
+      }
       // `attachment` (singular) kept for the original single-file contract.
-      return { attachments: rows, attachment: rows[0] } as const;
+      return { attachments: rows, attachment: rows[0], submittedForApproval } as const;
     });
 
     if (outcome === "not_found") return NextResponse.json({ error: "not found" }, { status: 404 });

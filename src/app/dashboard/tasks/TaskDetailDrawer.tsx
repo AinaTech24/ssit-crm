@@ -986,7 +986,16 @@ export function TaskDetailDrawer({ task, currentUserId, canManageAll = false, on
           <hr className="border-slate-100" />
 
           {/* Attachments */}
-          <TaskAttachments taskId={task.id} marketing={isMarketing} />
+          <TaskAttachments
+            taskId={task.id}
+            marketing={isMarketing || !!taskMeta.approverId}
+            onSentForApproval={() => {
+              // The marketing person's file went to whoever assigned the task.
+              setApprovalStatus("pending");
+              setRequiresApproval(true);
+              onUpdate();
+            }}
+          />
 
           <hr className="border-slate-100" />
 

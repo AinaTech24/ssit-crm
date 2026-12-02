@@ -1,5 +1,5 @@
 import { handleApiError } from "@/lib/api/error-handler";
-import { marketingApproverFor } from "@/lib/tasks/marketing-content";
+import { marketingApproverFor, assignedToMarketing } from "@/lib/tasks/marketing-content";
 /**
  * Single-task endpoints.
  *
@@ -227,11 +227,19 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       // A reassignment target must be a user in this tenant.
       if (parse.data.assigneeId !== undefined) {
         const [u] = await tx
-          .select({ id: users.id })
+          .select({ id: users.id, roles: users.roles })
           .from(users)
           .where(and(eq(users.id, parse.data.assigneeId), eq(users.tenantId, session.tenantId)))
           .limit(1);
         if (!u) return { badAssignee: true as const };
+        // Handed to a marketing person by someone else: it becomes marketing work - they submit,
+        // the person handing it over approves.
+        if (parse.data.assigneeId !== before.assigneeId && assignedToMarketing(u.roles as string[] | null, parse.data.assigneeId, session.userId)) {
+          patch.department = "marketing";
+          patch.requiresApproval = true;
+          const m = (before.meta as Record<string, unknown> | null) ?? {};
+          if (!m.approverId) patch.meta = { ...((patch.meta as Record<string, unknown> | undefined) ?? m), approverId: session.userId };
+        }
       }
 
       // Actor name — used by both the approval and the generic notifications.

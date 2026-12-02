@@ -49,6 +49,24 @@ export function isTaskCollaboratorSql(alias: string, userId: string): SQL {
   return sql`jsonb_exists(COALESCE(${sql.raw(alias)}.collaborator_ids, '[]'::jsonb), ${userId})`;
 }
 
+/**
+ * Is this person working the task: its assignee, whoever raised it, its named sign-off
+ * approver, or a collaborator the assignee/creator added? Participants may comment,
+ * attach files, log time and follow it - a collaborator can do all of that, the same as
+ * the person who added them.
+ */
+export function isTaskParticipant(
+  t: { assigneeId?: string | null; createdById?: string | null; approverId?: string | null; collaboratorIds?: unknown },
+  userId: string
+): boolean {
+  return (
+    t.assigneeId === userId ||
+    t.createdById === userId ||
+    t.approverId === userId ||
+    (Array.isArray(t.collaboratorIds) && (t.collaboratorIds as unknown[]).includes(userId))
+  );
+}
+
 /** "Assigned to me": I am the assignee, or I am on it as a collaborator. */
 export function taskMineSql(alias: string, userId: string): SQL {
   return sql`(${sql.raw(alias)}.assignee_id = ${userId}::uuid OR ${isTaskCollaboratorSql(alias, userId)})`;
