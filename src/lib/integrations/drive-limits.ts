@@ -10,23 +10,20 @@ export const MAX_DRIVE_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024;
 export const formatMb = (bytes: number) =>
   bytes >= 1024 * 1024 * 1024 ? `${(bytes / 1024 / 1024 / 1024).toFixed(1).replace(/\.0$/, "")} GB` : `${Math.round(bytes / 1024 / 1024)} MB`;
 
-/** What a Drive upload box takes: just videos (the Social Media Tracker), or any usual content file. */
+/** What a Drive upload box takes: just videos (the Social Media Tracker), or a file of any type (the content library). */
 export type DriveKind = "video" | "any";
 
 export const DRIVE_ACCEPT: Record<DriveKind, string> = {
   video: "video/*",
-  any: "image/*,video/*,audio/*,application/pdf,.pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.md",
+  any: "", // no filter: every type of file
 };
 
 const EXT = (name: string) => (name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "");
-const OFFICE_EXT = new Set(["pdf", "ppt", "pptx", "doc", "docx", "xls", "xlsx", "md"]);
 
-/** Whether a file may go to Drive from a box of this kind. */
-export function allowedForDrive(contentType: string, fileName: string, kind: DriveKind): boolean {
-  const t = contentType.toLowerCase();
-  if (t.startsWith("video/")) return true;
-  if (kind === "video") return false;
-  return t.startsWith("image/") || t.startsWith("audio/") || t === "application/pdf" || t === "text/markdown" || OFFICE_EXT.has(EXT(fileName));
+/** Whether a file may go to Drive from a box of this kind. The video box takes videos only; the other takes any file. */
+export function allowedForDrive(contentType: string, _fileName: string, kind: DriveKind): boolean {
+  if (kind === "any") return true;
+  return contentType.toLowerCase().startsWith("video/");
 }
 
 /** The content library's own kind of asset for a file. */

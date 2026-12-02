@@ -38,7 +38,7 @@ import { RmSelector } from "@/components/common/RmSelector";
 import { CollaboratorSelect } from "@/components/common/CollaboratorSelect";
 import { SelectField } from "@/components/ui/SelectField";
 import { DEPARTMENTS } from "@/config/departments";
-import { AttachmentPicker, uploadAttachments, MAX_MARKETING_ATTACHMENT_BYTES } from "@/components/common/EntityAttachments";
+import { AttachmentPicker, uploadAttachments } from "@/components/common/EntityAttachments";
 import { CONTENT_KIND_OPTIONS, MARKETING_EVENT_OPTIONS, OTHER_EVENT_KEY, resolveMarketingEvent } from "@/lib/tasks/marketing-content";
 import { useToast } from "@/components/ui/Toast";
 import { readApiError, readThrownError } from "@/lib/api/client-error";
@@ -331,7 +331,7 @@ export default function NewTaskPage() {
       // wrong and leave the user on the form with the files still picked.
       if (attachments.length > 0 && j?.id) {
         try {
-          await uploadAttachments(`/api/tasks/${j.id}/attachments`, attachments);
+          await uploadAttachments(`/api/tasks/${j.id}/attachments`, attachments, undefined, { direct: true });
         } catch (e: any) {
           setErr(`Task created, but the files did not upload: ${e?.message ?? "unknown error"}`);
           return;
@@ -474,8 +474,8 @@ export default function NewTaskPage() {
           files={attachments}
           onChange={setAttachments}
           disabled={busy}
-          maxBytes={isMarketing ? MAX_MARKETING_ATTACHMENT_BYTES : undefined}
-          hint={`Drop a brief, artwork or a form here — or use “Add files”. One file or many. They upload once the task is created. Max ${isMarketing ? 100 : 25} MB each.`}
+          maxBytes={Infinity}
+          hint="Drop a brief, artwork, a video or a form here — or use “Add files”. One file or many, any size. They upload once the task is created."
         />
       </div>
 

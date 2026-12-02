@@ -34,6 +34,8 @@ const MAX_FILES_PER_REQUEST = 20;
 const MAX_BYTES_PER_REQUEST = 100 * 1024 * 1024;
 
 const mbLabel = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+/** " Max 25 MB each." - or nothing when there is no limit. */
+const maxText = (bytes: number) => (Number.isFinite(bytes) ? ` Max ${mbLabel(bytes)} each.` : "");
 
 export type Attachment = {
   id: string;
@@ -56,8 +58,78 @@ export function fmtSize(b: number | null | undefined): string {
  * repeated `files` field. Returns the created rows; throws with the API's
  * message so the caller can surface it.
  */
-export async function uploadAttachments(basePath: string, files: File[], onResponse?: (body: any) => void): Promise<Attachment[]> {
+/** PUT one file straight to storage, reporting progress; retried if the network blips. */
+function putToStorage(url: string, file: File, onPct: (n: number) => void): Promise<void> {
+  const once = () =>
+    new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", url);
+      xhr.setRequestHeader("content-type", file.type || "application/octet-stream");
+      xhr.upload.onprogress = (e) => e.lengthComputable && onPct(Math.round((e.loaded / e.total) * 100));
+      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Upload failed (HTTP ${xhr.status}).`)));
+      xhr.onerror = () => reject(new Error("The connection dropped during the upload."));
+      xhr.send(file);
+    });
+  return (async () => {
+    let last: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        onPct(0);
+        return await once();
+      } catch (e) {
+        last = e;
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      }
+    }
+    throw last instanceof Error ? last : new Error("Upload failed.");
+  })();
+}
+
+/**
+ * Files of ANY size: each goes straight from the browser to storage (`<basePath>/upload-url` gives the
+ * address), then is registered with one JSON call. Nothing is limited by the CRM server.
+ */
+async function uploadDirect(
+  basePath: string,
+  files: File[],
+  onResponse?: (body: any) => void,
+  onProgress?: (pct: number, name: string) => void
+): Promise<Attachment[]> {
+  const registered: { key: string; fileName: string; contentType?: string }[] = [];
+  for (const f of files) {
+    const pre = await fetch(`${basePath}/upload-url`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fileName: f.name, contentType: f.type || "application/octet-stream" }),
+    });
+    const pj = await pre.json().catch(() => ({}));
+    if (!pre.ok) throw new Error(pj?.error ?? "Could not start the upload");
+    await putToStorage(pj.url, f, (pct) => onProgress?.(pct, f.name));
+    registered.push({ key: pj.key, fileName: f.name, contentType: f.type || undefined });
+  }
+  const out: Attachment[] = [];
+  for (let i = 0; i < registered.length; i += MAX_FILES_PER_REQUEST) {
+    const res = await fetch(basePath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ files: registered.slice(i, i + MAX_FILES_PER_REQUEST) }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j?.error ?? "Upload failed");
+    onResponse?.(j);
+    out.push(...(j.attachments ?? (j.attachment ? [j.attachment] : [])));
+  }
+  return out;
+}
+
+export async function uploadAttachments(
+  basePath: string,
+  files: File[],
+  onResponse?: (body: any) => void,
+  opts?: { direct?: boolean; onProgress?: (pct: number, name: string) => void }
+): Promise<Attachment[]> {
   if (files.length === 0) return [];
+  if (opts?.direct) return uploadDirect(basePath, files, onResponse, opts.onProgress);
   const out: Attachment[] = [];
   // Chunked so a long pick never trips the per-request file cap, and so a few
   // large videos are not buffered by the server in one request.
@@ -217,7 +289,7 @@ export function AttachmentPicker({
   /** Per-file ceiling; defaults to 25 MB. */
   maxBytes?: number;
 }) {
-  const hintText = hint ?? `Drop files here — or use “Add files”. They upload when the record is saved. Max ${mbLabel(maxBytes)} each.`;
+  const hintText = hint ?? `Drop files here — or use “Add files”. They upload when the record is saved.${maxText(maxBytes)}`;
   const toast = useToast();
 
   function add(picked: File[]) {
@@ -264,6 +336,7 @@ export function EntityAttachments({
   readOnly,
   maxBytes = MAX_ATTACHMENT_BYTES,
   onUploaded,
+  direct,
 }: {
   /** e.g. `/api/tasks/<id>/attachments` — no trailing slash. */
   basePath: string;
@@ -273,10 +346,13 @@ export function EntityAttachments({
   maxBytes?: number;
   /** Called with each upload response body (tasks use it to learn the file was sent for approval). */
   onUploaded?: (body: any) => void;
+  /** Send each file straight to storage (any size) instead of through the CRM server. */
+  direct?: boolean;
 }) {
   const toast = useToast();
   const [items, setItems] = useState<Attachment[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -305,10 +381,15 @@ export function EntityAttachments({
     setBusy(true);
     try {
       let sentForApproval = false;
-      const created = await uploadAttachments(basePath, ok, (body) => {
-        if (body?.submittedForApproval) sentForApproval = true;
-        onUploaded?.(body);
-      });
+      const created = await uploadAttachments(
+        basePath,
+        ok,
+        (body) => {
+          if (body?.submittedForApproval) sentForApproval = true;
+          onUploaded?.(body);
+        },
+        { direct, onProgress: (pct, name) => setProgress(`${name} - ${pct}%`) }
+      );
       setItems((prev) => [...created, ...(prev ?? [])]);
       toast.success(
         sentForApproval
@@ -319,6 +400,7 @@ export function EntityAttachments({
       toast.error(e?.message ?? "Upload failed");
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -338,13 +420,18 @@ export function EntityAttachments({
 
   return (
     <DropZone label={`${label}${count ? ` (${count})` : ""}`} busy={busy} onFiles={readOnly ? () => {} : upload}>
+      {progress && (
+        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <Loader2 className="size-3 animate-spin" /> Sending {progress}. Keep this page open until it finishes.
+        </div>
+      )}
       {items == null ? (
         <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
           <Loader2 className="size-3.5 animate-spin" /> Loading…
         </div>
       ) : items.length === 0 ? (
         <p className="text-[11px] text-muted-foreground">
-          No documents yet. Drop files here or use “Add files”. Max {mbLabel(maxBytes)} each.
+          No documents yet. Drop files here or use “Add files”.{maxText(maxBytes)}
         </p>
       ) : (
         <ul className="space-y-1.5">

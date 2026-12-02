@@ -47,63 +47,11 @@ export default function NewCustomAssetPage() {
     thumbnailUrl: "",
     tagsCsv: "",
   });
-  const [uploading, setUploading] = useState(false);
-  // A video chosen with "Upload from your computer" is handed to the Google Drive box: videos are not kept in the CRM.
-  const [driveFile, setDriveFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   function set<K extends keyof typeof form>(k: K, v: (typeof form)[K]) {
     setForm((s) => ({ ...s, [k]: v }));
-  }
-
-  async function handleFilePicked(file: File) {
-    setErr(null);
-    if (file.type.startsWith("video/")) {
-      const status = await fetch("/api/drive/status", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null);
-      if (!status?.connected) {
-        setErr("Videos are saved to Google Drive, not in the CRM. Ask an owner or admin to connect Google Drive in Settings -> Google Drive first.");
-        return;
-      }
-      setDriveFile(file);
-      return;
-    }
-    setUploading(true);
-    try {
-      // 1. Get presigned URL
-      const presign = await fetch("/api/content-library/upload-url", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          filename: file.name,
-          contentType: file.type || "application/octet-stream",
-        }),
-      });
-      const pj = await presign.json();
-      if (!presign.ok) {
-        setErr(pj.error ?? "Could not get upload URL");
-        return;
-      }
-      // 2. PUT to S3
-      const put = await fetch(pj.url, {
-        method: "PUT",
-        headers: { "content-type": file.type || "application/octet-stream" },
-        body: file,
-      });
-      if (!put.ok) {
-        setErr(`Upload failed (HTTP ${put.status}). Make sure S3 CORS is correct.`);
-        return;
-      }
-      // 3. Set the public URL on the form
-      set("fileUrl", pj.publicUrl);
-      if (form.type === "image" && !form.thumbnailUrl) set("thumbnailUrl", pj.publicUrl);
-    } catch (e: any) {
-      setErr(e?.message ?? "Upload failed");
-    } finally {
-      setUploading(false);
-    }
   }
 
   async function save() {
@@ -229,32 +177,13 @@ export default function NewCustomAssetPage() {
           <Upload className="size-4 text-brand-cyan" />
           <h2 className="section-title">File</h2>
         </div>
-        <label className="block">
-          <div className="text-xs font-medium mb-1">Upload from your computer (videos go straight to Google Drive)</div>
-          <input
-            type="file"
-            accept="image/*,application/pdf,.ppt,.pptx,.doc,.docx,.md,video/*,audio/*"
-            disabled={uploading}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handleFilePicked(f);
-            }}
-            className="block text-xs"
-          />
-          {uploading && (
-            <div className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
-              <Loader2 className="size-3 animate-spin" /> Uploading to S3…
-            </div>
-          )}
-        </label>
         <div className="space-y-1">
-          <div className="text-xs font-medium">Or send it to Google Drive (image, PDF, video…)</div>
+          <div className="text-xs font-medium">Upload to Google Drive (any file: image, PDF, document, audio, video - no size limit)</div>
           <DriveVideoUploader
             source="content_library"
             kind="any"
-            file={driveFile}
             shareOption
-            label="Upload to Google Drive"
+            label="Choose file and upload to Google Drive"
             onDone={(url, info) => {
               setForm((s) => ({
                 ...s,
@@ -265,7 +194,7 @@ export default function NewCustomAssetPage() {
             }}
           />
           <div className="text-[11px] text-muted-foreground">
-            The file is copied to the firm&apos;s Google Drive (month folder). Its link fills in below, and the type is set from the file.
+            The file goes straight from your computer to the firm&apos;s Google Drive (month folder) - it is not stored in the CRM. Its link fills in below and the type is set from the file.
           </div>
         </div>
         <div className="flex items-center gap-2 text-[11px] text-muted-foreground">

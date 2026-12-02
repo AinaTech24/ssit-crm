@@ -32,7 +32,7 @@ describe("google drive hand-off", () => {
   it("takes any content file for the library but only videos for the tracker", () => {
     expect(allowedForDrive("image/png", "poster.png", "any")).toBe(true);
     expect(allowedForDrive("application/octet-stream", "deck.PPTX", "any")).toBe(true);
-    expect(allowedForDrive("text/html", "page.html", "any")).toBe(false);
+    expect(allowedForDrive("application/zip", "pack.zip", "any")).toBe(true);
     expect(allowedForDrive("image/png", "poster.png", "video")).toBe(false);
     expect(allowedForDrive("video/mp4", "clip.mp4", "video")).toBe(true);
     expect(assetTypeOf("image/jpeg", "a.jpg")).toBe("image");

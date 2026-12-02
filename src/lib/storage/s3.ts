@@ -263,6 +263,23 @@ export async function getObjectBytes(key: string): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/**
+ * An object as a stream, so a large file (a video) is sent to the browser without being held in
+ * the server's memory. `size` is null when the store does not say.
+ */
+export async function getObjectStream(key: string): Promise<{ stream: ReadableStream<Uint8Array>; size: number | null }> {
+  if (!isS3Configured()) {
+    const filePath = path.join(process.cwd(), "node-local", "uploads", key);
+    const st = await fs.promises.stat(filePath);
+    const { Readable } = await import("stream");
+    return { stream: Readable.toWeb(fs.createReadStream(filePath)) as unknown as ReadableStream<Uint8Array>, size: st.size };
+  }
+  const res = await client().send(new GetObjectCommand({ Bucket: bucket(), Key: key }));
+  const body = res.Body as { transformToWebStream?: () => ReadableStream<Uint8Array> } | undefined;
+  if (!body?.transformToWebStream) throw new Error("storage returned no file");
+  return { stream: body.transformToWebStream(), size: typeof res.ContentLength === "number" ? res.ContentLength : null };
+}
+
 /** Size in bytes of a stored object, or null when it is not there. */
 export async function objectSize(key: string): Promise<number | null> {
   if (!isS3Configured()) {

@@ -11,7 +11,7 @@ import { withTenant } from "@/db/client";
 import { requireSession } from "@/lib/auth/session";
 import { can, requireAny } from "@/lib/auth/rbac";
 import { tasks, taskAttachments } from "@/db/schema";
-import { getObjectBytes } from "@/lib/storage/s3";
+import { getObjectStream } from "@/lib/storage/s3";
 import { isTaskParticipant } from "@/lib/tasks/access";
 
 export const dynamic = "force-dynamic";
@@ -41,13 +41,14 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     });
     if (!att) return NextResponse.json({ error: "not found" }, { status: 404 });
 
-    const bytes = await getObjectBytes(att.storageKey);
-    return new NextResponse(bytes as any, {
+    // Streamed, never held whole in memory: attachments can be large videos.
+    const { stream, size } = await getObjectStream(att.storageKey);
+    return new NextResponse(stream as any, {
       status: 200,
       headers: {
         "Content-Type": att.contentType || "application/octet-stream",
         "Content-Disposition": `attachment; filename="${encodeURIComponent(att.fileName)}"`,
-        "Content-Length": String(bytes.length),
+        ...(size != null ? { "Content-Length": String(size) } : {}),
         "Cache-Control": "private, no-store",
       },
     });

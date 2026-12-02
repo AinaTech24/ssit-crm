@@ -18,20 +18,36 @@ import { can, requireAny } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { tasks, taskAttachments, users } from "@/db/schema";
-import { putObject } from "@/lib/storage/s3";
-import { MAX_TASK_ATTACHMENT_BYTES, MAX_MARKETING_ATTACHMENT_BYTES, assignedToMarketing } from "@/lib/tasks/marketing-content";
+import { putObject, objectSize } from "@/lib/storage/s3";
+import { assignedToMarketing } from "@/lib/tasks/marketing-content";
 import { isTaskParticipant } from "@/lib/tasks/access";
 import { createNotification } from "@/lib/notifications/create";
+import { z } from "zod";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// Ordinary task documents are capped at 25 MB; marketing creatives (video, reel)
-// get 100 MB. The hard ceiling is checked before the task is looked up; the
-// per-task cap is applied once its type is known.
-const MAX_BYTES = MAX_MARKETING_ATTACHMENT_BYTES;
-// Bound on ONE request, not on a task. The client chunks a larger pick.
+// A task has NO size limit: the browser sends each file straight to storage (./upload-url) and registers
+// it here as JSON. Only the older multipart form, which passes through this server's memory, is bounded -
+// that is protection for the server, not a limit on tasks.
+const MAX_MULTIPART_BYTES = 100 * 1024 * 1024;
+// Bound on ONE request, not on a task.
 const MAX_FILES_PER_REQUEST = 20;
+
+const Registered = z.object({
+  files: z
+    .array(
+      z.object({
+        key: z.string().min(10).max(600),
+        fileName: z.string().min(1).max(300),
+        contentType: z.string().max(200).optional(),
+      })
+    )
+    .min(1)
+    .max(MAX_FILES_PER_REQUEST),
+});
+
+const cleanName = (n: string | null | undefined) => (n || "attachment").replace(/[^\w.\- ]+/g, "_").slice(0, 180);
 
 // Assignee, creator, named approver and collaborators all take part in the task.
 const ownsTask = isTaskParticipant;
@@ -75,39 +91,56 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const canEditAll = can(session.roles, "task.edit.all", session.permissions);
     const clientMeta = clientMetaFromHeaders(req.headers);
 
-    const form = await req.formData().catch(() => null);
-    // `files` is the multi-select field; `file` is the original single-file
-    // contract, still honoured so nothing that posts one file has to change.
-    const picked = [...(form?.getAll("files") ?? []), ...(form?.getAll("file") ?? [])].filter(
-      (v): v is File => typeof v !== "string" && v != null
-    );
-    if (picked.length === 0) return NextResponse.json({ error: "file required" }, { status: 400 });
-    if (picked.length > MAX_FILES_PER_REQUEST) {
-      return NextResponse.json({ error: `at most ${MAX_FILES_PER_REQUEST} files per request` }, { status: 400 });
+    // Two ways in. The browser normally sends the file STRAIGHT to storage (see ./upload-url, so
+    // there is no size limit of ours) and then registers it here as JSON; the older multipart
+    // form still works for small files.
+    type Staged = { safeName: string; contentType: string | null; size: number; storageKey: string; buf?: Buffer };
+    let staged: Staged[] = [];
+    if ((req.headers.get("content-type") ?? "").includes("application/json")) {
+      const parsed = Registered.safeParse(await req.json().catch(() => ({})));
+      if (!parsed.success) return NextResponse.json({ error: "invalid body" }, { status: 400 });
+      const prefix = `tenants/${session.tenantId}/tasks/${id}/`;
+      for (const f of parsed.data.files) {
+        if (!f.key.startsWith(prefix) || f.key.includes("..")) return NextResponse.json({ error: "invalid file" }, { status: 400 });
+        const size = await objectSize(f.key);
+        if (size == null) return NextResponse.json({ error: `"${f.fileName}" did not finish uploading - try again` }, { status: 400 });
+        staged.push({ safeName: cleanName(f.fileName), contentType: f.contentType || null, size, storageKey: f.key });
+      }
+    } else {
+      const form = await req.formData().catch(() => null);
+      // `files` is the multi-select field; `file` is the original single-file
+      // contract, still honoured so nothing that posts one file has to change.
+      const picked = [...(form?.getAll("files") ?? []), ...(form?.getAll("file") ?? [])].filter(
+        (v): v is File => typeof v !== "string" && v != null
+      );
+      if (picked.length === 0) return NextResponse.json({ error: "file required" }, { status: 400 });
+      if (picked.length > MAX_FILES_PER_REQUEST) {
+        return NextResponse.json({ error: `at most ${MAX_FILES_PER_REQUEST} files per request` }, { status: 400 });
+      }
+      const heavy = picked.find((f) => f.size > MAX_MULTIPART_BYTES);
+      if (heavy) return NextResponse.json({ error: `"${heavy.name}" is too large for this form - refresh the page and try again` }, { status: 400 });
+      // Read + name every file BEFORE opening the transaction, so a slow client
+      // upload never holds a DB connection open.
+      staged = await Promise.all(
+        picked.map(async (file, i) => {
+          const safeName = cleanName(file.name);
+          const buf = Buffer.from(await file.arrayBuffer());
+          // The index keeps two identically-named, identically-sized files in ONE pick from colliding on the same key.
+          const rand =
+            Math.abs(buf.length ^ (safeName.length * 2654435761)).toString(36) +
+            safeName.length.toString(36) +
+            i.toString(36);
+          return {
+            safeName,
+            contentType: file.type || null,
+            size: file.size,
+            buf,
+            storageKey: `tenants/${session.tenantId}/tasks/${id}/${rand}-${safeName}`,
+          };
+        })
+      );
     }
-    const tooBig = picked.find((f) => f.size > MAX_BYTES);
-    if (tooBig) return NextResponse.json({ error: `"${tooBig.name}" exceeds ${MAX_BYTES / 1024 / 1024} MB` }, { status: 400 });
-
-    // Read + name every file BEFORE opening the transaction, so a slow client
-    // upload never holds a DB connection open.
-    const staged = await Promise.all(
-      picked.map(async (file, i) => {
-        const safeName = (file.name || "attachment").replace(/[^\w.\- ]+/g, "_").slice(0, 180);
-        const buf = Buffer.from(await file.arrayBuffer());
-        // Tenant-scoped key. The index keeps two identically-named,
-        // identically-sized files in ONE pick from colliding on the same key.
-        const rand =
-          Math.abs(buf.length ^ (safeName.length * 2654435761)).toString(36) +
-          safeName.length.toString(36) +
-          i.toString(36);
-        return {
-          file,
-          safeName,
-          buf,
-          storageKey: `tenants/${session.tenantId}/tasks/${id}/${rand}-${safeName}`,
-        };
-      })
-    );
+    if (staged.length === 0) return NextResponse.json({ error: "file required" }, { status: 400 });
 
     const outcome = await withTenant(session.tenantId, async (tx) => {
       const [t] = await tx
@@ -136,12 +169,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         assigneeIsMarketing = assignedToMarketing(a?.roles as string[] | null, t.assigneeId, t.createdById);
       }
       const isMarketingTask = t.type === "marketing_content" || t.department === "marketing" || assigneeIsMarketing;
-      const cap = isMarketingTask ? MAX_MARKETING_ATTACHMENT_BYTES : MAX_TASK_ATTACHMENT_BYTES;
-      const over = staged.find((st) => st.file.size > cap);
-      if (over) return { tooBig: `"${over.safeName}" exceeds ${cap / 1024 / 1024} MB` } as const;
-
       for (const st of staged) {
-        await putObject(st.storageKey, st.buf, st.file.type || "application/octet-stream");
+        if (st.buf) await putObject(st.storageKey, st.buf, st.contentType || "application/octet-stream");
       }
 
       const rows = await tx
@@ -152,8 +181,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
             taskId: id,
             uploadedBy: session.userId,
             fileName: st.safeName,
-            contentType: st.file.type || null,
-            sizeBytes: st.file.size,
+            contentType: st.contentType,
+            sizeBytes: st.size,
             storageKey: st.storageKey,
           }))
         )
@@ -199,7 +228,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     if (outcome === "not_found") return NextResponse.json({ error: "not found" }, { status: 404 });
     if (outcome === "forbidden") return NextResponse.json({ error: "you can only attach to your own tasks" }, { status: 403 });
-    if ("tooBig" in outcome) return NextResponse.json({ error: outcome.tooBig }, { status: 400 });
     return NextResponse.json(outcome, { status: 201 });
   } catch (err: any) {
     return handleApiError(err);
