@@ -38,7 +38,7 @@ import { RmSelector } from "@/components/common/RmSelector";
 import { CollaboratorSelect } from "@/components/common/CollaboratorSelect";
 import { SelectField } from "@/components/ui/SelectField";
 import { DEPARTMENTS } from "@/config/departments";
-import { AttachmentPicker, uploadAttachments } from "@/components/common/EntityAttachments";
+import { AttachmentPicker, uploadAttachments, MAX_TASK_FILE_BYTES } from "@/components/common/EntityAttachments";
 import { CONTENT_KIND_OPTIONS, MARKETING_EVENT_OPTIONS, OTHER_EVENT_KEY, resolveMarketingEvent } from "@/lib/tasks/marketing-content";
 import { useToast } from "@/components/ui/Toast";
 import { readApiError, readThrownError } from "@/lib/api/client-error";
@@ -474,8 +474,8 @@ export default function NewTaskPage() {
           files={attachments}
           onChange={setAttachments}
           disabled={busy}
-          maxBytes={Infinity}
-          hint="Drop a brief, artwork, a video or a form here — or use “Add files”. One file or many, any size. They upload once the task is created."
+          maxBytes={MAX_TASK_FILE_BYTES}
+          hint="Drop a brief, artwork, a video or a form here — or use “Add files”. One file or many, up to 5 GB each. They upload once the task is created."
         />
       </div>
 

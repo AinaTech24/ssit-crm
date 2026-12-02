@@ -30,10 +30,12 @@ import { DownloadButton } from "@/components/common/SecureLinkButtons";
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024; // keep in sync with the API
 export const MAX_MARKETING_ATTACHMENT_BYTES = 100 * 1024 * 1024; // marketing creatives (video, reel) — keep in sync with the API
+/** Tasks: files go straight to storage, whose single-upload ceiling is 5 GB - far above 500 MB. */
+export const MAX_TASK_FILE_BYTES = 5 * 1024 ** 3;
 const MAX_FILES_PER_REQUEST = 20;
 const MAX_BYTES_PER_REQUEST = 100 * 1024 * 1024;
 
-const mbLabel = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+const mbLabel = (bytes: number) => (bytes >= 1024 ** 3 ? `${+(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 / 1024)} MB`);
 /** " Max 25 MB each." - or nothing when there is no limit. */
 const maxText = (bytes: number) => (Number.isFinite(bytes) ? ` Max ${mbLabel(bytes)} each.` : "");
 
