@@ -4,6 +4,9 @@
  *
  * Shared by the AMC Empanelments page (its "AMC meetings" tab) and the stand-alone
  * AMC Meetings dashboard, so the two can never drift apart.
+ *
+ * With `onlyUserId` it lists just the meetings that person is part of, for people who were added to a
+ * meeting but may not see every AMC meeting.
  */
 
 import Link from "next/link";
@@ -12,6 +15,7 @@ import { withTenant } from "@/db/client";
 import type { SessionUser } from "@/lib/auth/session";
 import { AMC_MODE_LABEL } from "@/db/schema";
 import { AddAmcMeetingButton } from "@/components/amc-empanelments/AddAmcMeetingButton";
+import { amcParticipantSql } from "@/lib/amc/meeting-participation";
 
 type MeetingRow = {
   id: string; meeting_date: string; subject: string; attendees: string | null;
@@ -28,6 +32,7 @@ export async function AmcMeetingsView({
   linkAmc,
   title,
   tabs,
+  onlyUserId,
 }: {
   session: SessionUser;
   canAdd: boolean;
@@ -35,6 +40,7 @@ export async function AmcMeetingsView({
   linkAmc: boolean;
   title: string;
   tabs?: React.ReactNode;
+  onlyUserId?: string;
 }) {
   // The picker offers the firm's AMC catalogue merged with the standard list
   // (done in the picker), so it is never empty on a firm with no empanelments.
@@ -54,6 +60,7 @@ export async function AmcMeetingsView({
         JOIN amc_empanelments e ON e.id = m.amc_empanelment_id
         LEFT JOIN users u ON u.id = m.created_by_user_id
        WHERE m.tenant_id = ${session.tenantId}::uuid
+         AND ${onlyUserId ? amcParticipantSql(onlyUserId) : sql`TRUE`}
        ORDER BY m.meeting_date DESC, m.created_at DESC
        LIMIT 300
     `);
@@ -79,6 +86,7 @@ export async function AmcMeetingsView({
         {canAdd && <AddAmcMeetingButton catalog={catalog} branches={branchOptions} currentUserId={session.userId} />}
       </div>
       {tabs}
+      {onlyUserId && <p className="text-xs text-muted-foreground">Meetings you are part of.</p>}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {stats.map((s) => (
           <div key={s.label} className="card-surface p-3">

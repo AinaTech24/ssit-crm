@@ -8,8 +8,8 @@ import { handleApiError } from "@/lib/api/error-handler";
  *                            lead, or family. subjectName/Phone are resolved
  *                            server-side from the subject record.
  *
- * Listing is firm-wide for managers (owner/branch_head/compliance) and
- * own-logged for everyone else, mirroring the other activity surfaces.
+ * Listing is wider than own-logged only for firm-wide viewers and branch heads
+ * (their sub-branch / branch), always inside the data wall.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -64,6 +64,7 @@ export async function GET(req: NextRequest) {
     const kind = (sp.get("kind") ?? "").split(",").filter(Boolean);
     const subjectType = sp.get("subjectType") ?? "";
     const subjectId = sp.get("subjectId") ?? "";
+    const seesTeam = firmWide || session.roles.includes("branch_head");
     const mine = sp.get("mine") === "1";
     const q = (sp.get("q") ?? "").trim();
     const from = sp.get("from") ?? "";
@@ -82,7 +83,7 @@ export async function GET(req: NextRequest) {
         if (q) conds.push(sql`(a.subject_name ILIKE ${`%${q}%`} OR a.subject ILIKE ${`%${q}%`} OR a.notes ILIKE ${`%${q}%`})`);
         if (from) conds.push(sql`a.occurred_at >= ${from}::timestamptz`);
         if (to) conds.push(sql`a.occurred_at < (${to}::date + 1)`);
-        if (mine || !firmWide) conds.push(sql`a.owner_user_id = ${session.userId}::uuid`);
+        if (mine || !seesTeam) conds.push(sql`a.owner_user_id = ${session.userId}::uuid`);
         const whereSql = sql`WHERE ${sql.join(conds, sql` AND `)}`;
 
         const r = await tx.execute(sql`
@@ -97,8 +98,10 @@ export async function GET(req: NextRequest) {
           LIMIT 300
         `);
 
-        // KPI ribbon — over the tenant (+ own-logged) scope only, mirroring web.
-        const scope = mine || !firmWide ? sql` AND owner_user_id = ${session.userId}::uuid` : sql``;
+        // KPI ribbon — the same wall (+ own-logged) as the web page.
+        const wall = await dataScopeSqlFor(tx, session, { branch: "branch_id", owner: "owner_user_id" });
+        const scope =
+          mine || !seesTeam ? sql` AND owner_user_id = ${session.userId}::uuid AND ${wall}` : sql` AND ${wall}`;
         const statsRes = await tx.execute(sql`
           SELECT
             COUNT(*)::int AS total,

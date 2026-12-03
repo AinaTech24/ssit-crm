@@ -41,7 +41,9 @@ export default async function ActivitiesPage({ searchParams }: { searchParams: P
   const sp = await searchParams;
   const q = (sp.q ?? "").trim();
   const kind = (sp.kind ?? "").split(",").filter(Boolean);
-  const mine = sp.mine === "1" || !firmWide;
+  // A branch head sees their own and their team's; the data wall below keeps it to their sub-branch / branch.
+  const seesTeam = firmWide || session.roles.includes("branch_head");
+  const mine = sp.mine === "1" || !seesTeam;
   const scopeSel = parseScope(sp);
   const showScopePicker = canPickScope(session);
 
@@ -161,7 +163,7 @@ export default async function ActivitiesPage({ searchParams }: { searchParams: P
           { type: "search", key: "q", placeholder: "Search subject, notes, client…" },
           { type: "multi", key: "kind", label: "Type", options: KIND_OPTS },
           dateRangeFilter("created", "Activity date"),
-          ...(firmWide ? [{ type: "select" as const, key: "mine", label: "Owner", options: [{ value: "1", label: "Logged by me" }] }] : []),
+          ...(seesTeam ? [{ type: "select" as const, key: "mine", label: "Owner", options: [{ value: "1", label: "Logged by me" }] }] : []),
         ]}
         rightSlot={
           <CustomViews viewsKey="views:activities" presets={[

@@ -10,9 +10,9 @@ import { handleApiError } from "@/lib/api/error-handler";
  *   kind, status                comma-separated
  *   q                           the Activity Log search box (subject / notes / client)
  *
- * Who sees what is the data wall's job, exactly as on the Activity Log page: a person
- * without firm-wide view exports only their own, and the same wall applies to everyone
- * else, whatever filters are asked for.
+ * Who sees what is the data wall's job, exactly as on the Activity Log page: a branch
+ * head exports their sub-branch / branch, others without firm-wide view only their own,
+ * and the wall applies whatever filters are asked for.
  */
 
 import { NextRequest } from "next/server";
@@ -78,8 +78,8 @@ export async function GET(req: NextRequest) {
       async (tx) => {
         const wall = await dataScopeSqlFor(tx, session, { branch: "a.branch_id", owner: "a.owner_user_id" });
         const filters: any[] = [sql`a.tenant_id = ${session.tenantId}::uuid`, wall];
-        // Same rule as the page: without firm-wide view, only what you logged yourself.
-        if (!firmWide) filters.push(sql`a.owner_user_id = ${session.userId}::uuid`);
+        // Same rule as the page: without firm-wide view or a branch to head, only what you logged yourself.
+        if (!firmWide && !session.roles.includes("branch_head")) filters.push(sql`a.owner_user_id = ${session.userId}::uuid`);
         filters.push(scopeFilterSql(scopeSel, session.tenantId, "a.owner_user_id"));
         if (kinds.length) filters.push(inList("a.kind", kinds));
         if (statuses.length) filters.push(inList("a.status", statuses));

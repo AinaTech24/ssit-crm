@@ -8,12 +8,13 @@
 
 import Link from "next/link";
 import { Plus, Phone, Mail, FileUp } from "lucide-react";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { withTenant } from "@/db/client";
 import { requireSession } from "@/lib/auth/session";
 import { can } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { AmcMeetingsView } from "@/components/amc-empanelments/AmcMeetingsView";
+import { amcParticipantSql } from "@/lib/amc/meeting-participation";
 import { amcEmpanelments, EMPANELMENT_CATEGORIES, EMPANELMENT_CATEGORY_LABEL } from "@/db/schema";
 
 export const dynamic = "force-dynamic";
@@ -46,7 +47,19 @@ export default async function AmcEmpanelmentsListPage({
   const canAddMeeting = can(session.roles, "amc_meeting.add", session.permissions);
   // Being allowed to add a meeting implies being allowed to see the log it goes into.
   const canMeetings = can(session.roles, "amc_meeting.view", session.permissions) || canAddMeeting;
-  if (!canDetails && !canMeetings) {
+  // Anyone added to a meeting gets the meetings tab too, listing only the meetings they are part of.
+  const ownMeetingsOnly =
+    !canMeetings &&
+    (await withTenant(session.tenantId, async (tx) => {
+      const r = await tx.execute(sql`
+        SELECT 1 FROM amc_meetings m
+         WHERE m.tenant_id = ${session.tenantId}::uuid AND ${amcParticipantSql(session.userId)}
+         LIMIT 1
+      `);
+      return r.rows.length > 0;
+    }));
+  const showMeetingsTab = canMeetings || ownMeetingsOnly;
+  if (!canDetails && !showMeetingsTab) {
     return (
       <div className="card-surface p-8 text-center max-w-xl mx-auto mt-10">
         <h1 className="text-lg font-semibold">AMC empanelments</h1>
@@ -61,7 +74,7 @@ export default async function AmcEmpanelmentsListPage({
   // The AMC dashboard has two parts: the AMC details (this list) and the AMC
   // meetings (what has happened with them, across every AMC).
   const view: "details" | "meetings" =
-    sp.view === "meetings" && canMeetings ? "meetings" : canDetails ? "details" : "meetings";
+    sp.view === "meetings" && showMeetingsTab ? "meetings" : canDetails ? "details" : "meetings";
   const tabs = (
     <div className="flex gap-1 border-b">
       {canDetails && (
@@ -72,7 +85,7 @@ export default async function AmcEmpanelmentsListPage({
           AMC details
         </Link>
       )}
-      {canMeetings && (
+      {showMeetingsTab && (
         <Link
           href="/dashboard/amc-empanelments?view=meetings"
           className={`px-4 py-2 text-sm font-medium -mb-px border-b-2 ${view === "meetings" ? "border-brand-cyan-deep text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
@@ -84,7 +97,16 @@ export default async function AmcEmpanelmentsListPage({
   );
 
   if (view === "meetings") {
-    return <AmcMeetingsView session={session} title="AMC empanelments" canAdd={canAddMeeting} linkAmc tabs={tabs} />;
+    return (
+      <AmcMeetingsView
+        session={session}
+        title="AMC empanelments"
+        canAdd={canAddMeeting}
+        linkAmc={canDetails || canMeetings}
+        tabs={tabs}
+        onlyUserId={ownMeetingsOnly ? session.userId : undefined}
+      />
+    );
   }
   const statusFilter = sp.status ?? "empanelled";
   const categoryFilter = sp.category ?? "all";
