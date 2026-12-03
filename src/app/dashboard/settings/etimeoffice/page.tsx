@@ -28,7 +28,7 @@ export default async function EtimeofficeSettingsPage() {
           <h2 className="text-lg font-semibold pt-4">Second office</h2>
           <p className="text-sm text-muted-foreground">
             For an office with its own punch machine and its own eTimeOffice sign-in. Add each of its people as a CRM user first, then
-            match them below.
+            match them below. Whoever is matched here takes clock in and clock out from this machine only.
           </p>
           <EtimeofficeCard office={2} />
         </>

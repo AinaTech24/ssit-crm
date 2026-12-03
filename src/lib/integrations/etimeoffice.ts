@@ -21,6 +21,7 @@ import { loadAttendancePolicy } from "@/lib/attendance/settings";
 import {
   catchUpFrom,
   codeKey,
+  mainOfficePeople,
   peopleFor,
   etimeAuthHeader,
   parseInOut,
@@ -138,7 +139,8 @@ export type SyncResult = {
 };
 
 async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: EtimeDay[], provider: EtimeProvider): Promise<SyncResult> {
-  const people = peopleFor(provider, await loadPeople(tx, tenantId));
+  let people = peopleFor(provider, await loadPeople(tx, tenantId));
+  if (provider === "etimeoffice") people = mainOfficePeople(people, (await getEtimeConfig(tx, tenantId, "etimeoffice_2"))?.map);
   const policy = await loadAttendancePolicy(tx, tenantId);
   const unmatched = new Map<string, { code: string; name: string }>();
   let matched = 0;

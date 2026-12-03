@@ -28,7 +28,7 @@ import {
   saveEtimeConfig,
   syncEtimeoffice,
 } from "@/lib/integrations/etimeoffice";
-import { codeKey, peopleFor, resolveUser, type EtimeProvider } from "@/lib/integrations/etimeoffice-parse";
+import { codeKey, type EtimeProvider } from "@/lib/integrations/etimeoffice-parse";
 
 export const dynamic = "force-dynamic";
 
@@ -121,17 +121,14 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "One CRM user is chosen for two employee codes." }, { status: 400 });
     }
     const provider = providerOf(req);
-    const otherProvider: EtimeProvider = provider === "etimeoffice" ? "etimeoffice_2" : "etimeoffice";
     const saved = await withTenant(session.tenantId, async (tx) => {
       const cfg = await getEtimeConfig(tx, session.tenantId, provider);
       if (!cfg) return { missing: true as const };
-      // One person, one machine: matched on both, each fetch would overwrite the other's punches.
-      const other = await getEtimeConfig(tx, session.tenantId, otherProvider);
-      if (other) {
-        const everyone = await loadPeople(tx, session.tenantId);
-        const theirs = peopleFor(otherProvider, everyone);
-        const taken = new Set((other.employees ?? []).map((e) => resolveUser(e.code, other.map, theirs)).filter(Boolean));
-        const clash = everyone.find((p) => ids.includes(p.id) && taken.has(p.id));
+      // The second office's machine wins for the people matched on it (see mainOfficePeople), so only the
+      // main office's card has to refuse them.
+      if (provider === "etimeoffice") {
+        const theirs = new Set(Object.values((await getEtimeConfig(tx, session.tenantId, "etimeoffice_2"))?.map ?? {}));
+        const clash = (await loadPeople(tx, session.tenantId)).find((p) => ids.includes(p.id) && theirs.has(p.id));
         if (clash) return { clash: clash.name };
       }
       await saveEtimeConfig(tx, session.tenantId, { ...cfg, map: { ...cfg.map, ...Object.fromEntries(chosen) } }, provider);
@@ -148,7 +145,7 @@ export async function PATCH(req: NextRequest) {
     });
     if ("missing" in saved) return NextResponse.json({ error: "Connect eTimeOffice first." }, { status: 400 });
     if ("clash" in saved) {
-      return NextResponse.json({ error: `${saved.clash} is already matched on the other office's machine. Set that one to "Ignore this employee" first.` }, { status: 400 });
+      return NextResponse.json({ error: `${saved.clash} takes attendance from the second office's machine. Leave that person off the main office's matching.` }, { status: 400 });
     }
     return NextResponse.json({ ok: true });
   } catch (err) {

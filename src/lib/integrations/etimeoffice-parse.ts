@@ -170,6 +170,15 @@ export function peopleFor(provider: EtimeProvider, people: CrmPerson[]): CrmPers
 }
 
 /**
+ * Whoever is matched on the second office's machine takes attendance from THAT machine only, so the main
+ * office's machine never writes their day - not by a chosen match and not by Employee Code.
+ */
+export function mainOfficePeople(people: CrmPerson[], secondOfficeMap: Record<string, string> | undefined): CrmPerson[] {
+  const claimed = new Set(Object.values(secondOfficeMap ?? {}).filter(Boolean));
+  return claimed.size ? people.filter((p) => !claimed.has(p.id)) : people;
+}
+
+/**
  * Which CRM user an eTimeOffice code belongs to: what was chosen on the settings page (an empty choice
  * means "ignore"), otherwise the user whose Employee Code is the same.
  */
