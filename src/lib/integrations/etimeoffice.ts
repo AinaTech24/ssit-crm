@@ -1,7 +1,8 @@
 /**
  * eTimeOffice (TeamOffice) attendance - the firm's punching system feeds CRM Attendance.
  *
- * One firm-wide connection, stored encrypted in tenant_integrations (provider "etimeoffice"). The worker
+ * Up to two firm-wide connections, each stored encrypted in tenant_integrations: the main office
+ * (provider "etimeoffice") and a second office with its own machine and sign-in ("etimeoffice_2"). The worker
  * asks eTimeOffice for in/out times every few minutes and writes them onto the day's attendance row.
  * It only reads from eTimeOffice; nothing is sent back to it.
  *
@@ -20,6 +21,7 @@ import { loadAttendancePolicy } from "@/lib/attendance/settings";
 import {
   catchUpFrom,
   codeKey,
+  peopleFor,
   etimeAuthHeader,
   parseInOut,
   parsePunches,
@@ -28,6 +30,7 @@ import {
   withSessions,
   type CrmPerson,
   type EtimeDay,
+  type EtimeProvider,
   type EtimePunch,
 } from "./etimeoffice-parse";
 
@@ -52,11 +55,11 @@ export interface EtimeConfig {
   lastError?: string | null;
 }
 
-const row = (tenantId: string) =>
-  and(eq(tenantIntegrations.tenantId, tenantId), isNull(tenantIntegrations.userId), eq(tenantIntegrations.provider, "etimeoffice"));
+const row = (tenantId: string, provider: EtimeProvider) =>
+  and(eq(tenantIntegrations.tenantId, tenantId), isNull(tenantIntegrations.userId), eq(tenantIntegrations.provider, provider));
 
-export async function getEtimeConfig(tx: Tx, tenantId: string): Promise<EtimeConfig | null> {
-  const [r] = await tx.select().from(tenantIntegrations).where(and(row(tenantId), eq(tenantIntegrations.isActive, true))).limit(1);
+export async function getEtimeConfig(tx: Tx, tenantId: string, provider: EtimeProvider = "etimeoffice"): Promise<EtimeConfig | null> {
+  const [r] = await tx.select().from(tenantIntegrations).where(and(row(tenantId, provider), eq(tenantIntegrations.isActive, true))).limit(1);
   if (!r) return null;
   try {
     return JSON.parse(decrypt(r.encryptedConfig)) as EtimeConfig;
@@ -65,18 +68,18 @@ export async function getEtimeConfig(tx: Tx, tenantId: string): Promise<EtimeCon
   }
 }
 
-export async function saveEtimeConfig(tx: Tx, tenantId: string, config: EtimeConfig): Promise<void> {
+export async function saveEtimeConfig(tx: Tx, tenantId: string, config: EtimeConfig, provider: EtimeProvider = "etimeoffice"): Promise<void> {
   const encryptedConfig = encrypt(JSON.stringify(config));
-  const [existing] = await tx.select({ id: tenantIntegrations.id }).from(tenantIntegrations).where(row(tenantId)).limit(1);
+  const [existing] = await tx.select({ id: tenantIntegrations.id }).from(tenantIntegrations).where(row(tenantId, provider)).limit(1);
   if (existing) {
     await tx.update(tenantIntegrations).set({ encryptedConfig, isActive: true, updatedAt: new Date() }).where(eq(tenantIntegrations.id, existing.id));
     return;
   }
-  await tx.insert(tenantIntegrations).values({ tenantId, userId: null, provider: "etimeoffice", encryptedConfig, isActive: true });
+  await tx.insert(tenantIntegrations).values({ tenantId, userId: null, provider, encryptedConfig, isActive: true });
 }
 
-export async function disconnectEtime(tx: Tx, tenantId: string): Promise<void> {
-  await tx.update(tenantIntegrations).set({ isActive: false, updatedAt: new Date() }).where(row(tenantId));
+export async function disconnectEtime(tx: Tx, tenantId: string, provider: EtimeProvider = "etimeoffice"): Promise<void> {
+  await tx.update(tenantIntegrations).set({ isActive: false, updatedAt: new Date() }).where(row(tenantId, provider));
 }
 
 /** True when the firm takes attendance only from eTimeOffice. Never breaks a page: unreadable means no. */
@@ -134,8 +137,8 @@ export type SyncResult = {
   unmatched: Array<{ code: string; name: string }>;
 };
 
-async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: EtimeDay[]): Promise<SyncResult> {
-  const people = await loadPeople(tx, tenantId);
+async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: EtimeDay[], provider: EtimeProvider): Promise<SyncResult> {
+  const people = peopleFor(provider, await loadPeople(tx, tenantId));
   const policy = await loadAttendancePolicy(tx, tenantId);
   const unmatched = new Map<string, { code: string; name: string }>();
   let matched = 0;
@@ -199,9 +202,9 @@ async function applyDays(tx: Tx, tenantId: string, cfg: EtimeConfig, days: Etime
  * Fetch and store a range of days (default: yesterday and today, so a late out punch or a machine that
  * uploads late is still picked up; after an outage it reaches back to the last day brought in). The network call is made outside any database transaction.
  */
-export async function syncEtimeoffice(tenantId: string, from?: string, to?: string): Promise<SyncResult> {
+export async function syncEtimeoffice(tenantId: string, from?: string, to?: string, provider: EtimeProvider = "etimeoffice"): Promise<SyncResult> {
   const today = istDay();
-  const cfg = await withTenant(tenantId, (tx) => getEtimeConfig(tx, tenantId));
+  const cfg = await withTenant(tenantId, (tx) => getEtimeConfig(tx, tenantId, provider));
   if (!cfg) throw new Error("eTimeOffice is not connected.");
   const ordinary = !from && !to;
   const start = from ?? catchUpFrom(today, cfg.coveredTo, ETIME_MAX_DAYS);
@@ -221,16 +224,16 @@ export async function syncEtimeoffice(tenantId: string, from?: string, to?: stri
     }
   } catch (err) {
     await withTenant(tenantId, async (tx) => {
-      const latest = await getEtimeConfig(tx, tenantId);
-      if (latest) await saveEtimeConfig(tx, tenantId, { ...latest, lastError: (err as Error).message });
+      const latest = await getEtimeConfig(tx, tenantId, provider);
+      if (latest) await saveEtimeConfig(tx, tenantId, { ...latest, lastError: (err as Error).message }, provider);
     });
     throw err;
   }
 
   return withTenant(tenantId, async (tx) => {
     // Read again: the matching may have been changed while eTimeOffice was answering.
-    const latest = (await getEtimeConfig(tx, tenantId)) ?? cfg;
-    const result = await applyDays(tx, tenantId, latest, days);
+    const latest = (await getEtimeConfig(tx, tenantId, provider)) ?? cfg;
+    const result = await applyDays(tx, tenantId, latest, days, provider);
     const seen = new Map((latest.employees ?? []).map((e) => [e.code, e]));
     for (const d of days) seen.set(d.code, { code: d.code, name: d.name });
     await saveEtimeConfig(tx, tenantId, {
@@ -241,16 +244,17 @@ export async function syncEtimeoffice(tenantId: string, from?: string, to?: stri
       // A hand-picked range says nothing about the days between it and today.
       ...(ordinary ? { coveredTo: today } : {}),
       lastError: null,
-    });
+    }, provider);
     return result;
   });
 }
 
 /** What the settings screen may show - never the password. */
-export async function etimeStatusView(tx: Tx, tenantId: string) {
-  const cfg = await getEtimeConfig(tx, tenantId);
+export async function etimeStatusView(tx: Tx, tenantId: string, provider: EtimeProvider = "etimeoffice") {
+  const cfg = await getEtimeConfig(tx, tenantId, provider);
   if (!cfg) return { connected: false as const };
-  const people = await loadPeople(tx, tenantId);
+  const everyone = await loadPeople(tx, tenantId);
+  const people = peopleFor(provider, everyone);
   return {
     connected: true as const,
     corporateId: cfg.corporateId,

@@ -158,6 +158,17 @@ export function codeKey(code: string | null | undefined): string {
 
 export type CrmPerson = { id: string; name: string; employeeCode: string | null };
 
+/** The main office's connection, and a second office with its own punch machine and sign-in. */
+export type EtimeProvider = "etimeoffice" | "etimeoffice_2";
+
+/**
+ * The second office numbers its employees on its own, so its codes can repeat the main office's. There a
+ * code is never matched by the user's Employee Code - only by what was chosen on its settings card.
+ */
+export function peopleFor(provider: EtimeProvider, people: CrmPerson[]): CrmPerson[] {
+  return provider === "etimeoffice" ? people : people.map((p) => ({ ...p, employeeCode: null }));
+}
+
 /**
  * Which CRM user an eTimeOffice code belongs to: what was chosen on the settings page (an empty choice
  * means "ignore"), otherwise the user whose Employee Code is the same.

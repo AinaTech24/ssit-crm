@@ -6,25 +6,27 @@
 import { sql } from "drizzle-orm";
 import { withSystem } from "@/db/client";
 import { syncEtimeoffice } from "@/lib/integrations/etimeoffice";
+import type { EtimeProvider } from "@/lib/integrations/etimeoffice-parse";
 
-async function connectedTenants(): Promise<string[]> {
+async function connections(): Promise<Array<{ tenantId: string; provider: EtimeProvider }>> {
   return withSystem(async (tx) => {
     const r = await tx.execute(sql`
-      SELECT ti.tenant_id AS id FROM tenant_integrations ti
+      SELECT ti.tenant_id AS id, ti.provider FROM tenant_integrations ti
         JOIN tenants t ON t.id = ti.tenant_id AND t.status IN ('active', 'trial')
-       WHERE ti.provider = 'etimeoffice' AND ti.user_id IS NULL AND ti.is_active
+       WHERE ti.provider IN ('etimeoffice', 'etimeoffice_2') AND ti.user_id IS NULL AND ti.is_active
+       ORDER BY ti.tenant_id, ti.provider
     `);
-    return (r.rows as Array<{ id: string }>).map((x) => String(x.id));
+    return (r.rows as Array<{ id: string; provider: EtimeProvider }>).map((x) => ({ tenantId: String(x.id), provider: x.provider }));
   });
 }
 
 export async function runEtimeofficeSync(): Promise<void> {
-  for (const tenantId of await connectedTenants()) {
+  for (const { tenantId, provider } of await connections()) {
     try {
-      const r = await syncEtimeoffice(tenantId);
-      if (r.updated) console.log(`[etimeoffice] tenant=${tenantId} updated=${r.updated} unmatched=${r.unmatched.length}`);
+      const r = await syncEtimeoffice(tenantId, undefined, undefined, provider);
+      if (r.updated) console.log(`[etimeoffice] tenant=${tenantId} ${provider} updated=${r.updated} unmatched=${r.unmatched.length}`);
     } catch (err) {
-      console.error(`[etimeoffice] tenant=${tenantId} failed:`, (err as Error).message);
+      console.error(`[etimeoffice] tenant=${tenantId} ${provider} failed:`, (err as Error).message);
     }
   }
 }

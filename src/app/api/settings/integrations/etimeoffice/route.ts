@@ -7,6 +7,8 @@ import { handleApiError } from "@/lib/api/error-handler";
  *   PATCH  - save which CRM user each employee code belongs to, and the clock-button switch
  *   POST   - fetch attendance now: yesterday and today, or a chosen range of up to 31 days
  *   DELETE - disconnect (attendance already brought in stays)
+ *
+ * Add ?office=2 for the second office, which has its own punch machine and eTimeOffice sign-in.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -22,12 +24,15 @@ import {
   etimeStatusView,
   fetchInOut,
   getEtimeConfig,
+  loadPeople,
   saveEtimeConfig,
   syncEtimeoffice,
 } from "@/lib/integrations/etimeoffice";
-import { codeKey } from "@/lib/integrations/etimeoffice-parse";
+import { codeKey, peopleFor, resolveUser, type EtimeProvider } from "@/lib/integrations/etimeoffice-parse";
 
 export const dynamic = "force-dynamic";
+
+const providerOf = (req: NextRequest): EtimeProvider => (req.nextUrl.searchParams.get("office") === "2" ? "etimeoffice_2" : "etimeoffice");
 
 async function admin() {
   const session = await requireSession();
@@ -35,10 +40,10 @@ async function admin() {
   return session;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const session = await admin();
-    return NextResponse.json(await withTenant(session.tenantId, (tx) => etimeStatusView(tx, session.tenantId)));
+    return NextResponse.json(await withTenant(session.tenantId, (tx) => etimeStatusView(tx, session.tenantId, providerOf(req))));
   } catch (err) {
     return handleApiError(err);
   }
@@ -58,7 +63,8 @@ export async function PUT(req: NextRequest) {
     requireCap(session.roles, "settings.users", session.permissions);
     const parsed = Credentials.safeParse(await req.json().catch(() => ({})));
     if (!parsed.success) return NextResponse.json({ error: "Enter the Corporate ID, username and password." }, { status: 400 });
-    const old = await withTenant(session.tenantId, (tx) => getEtimeConfig(tx, session.tenantId));
+    const provider = providerOf(req);
+    const old = await withTenant(session.tenantId, (tx) => getEtimeConfig(tx, session.tenantId, provider));
     const password = parsed.data.password || old?.password || "";
     if (!password) return NextResponse.json({ error: "Enter the password." }, { status: 400 });
     const credentials = { corporateId: parsed.data.corporateId, username: parsed.data.username, password };
@@ -81,13 +87,14 @@ export async function PUT(req: NextRequest) {
         coveredTo: old?.coveredTo,
         everyPunch: old?.everyPunch,
         lastError: null,
-      });
+      }, provider);
       await recordAudit(tx, {
         tenantId: session.tenantId,
         actorUserId: session.userId,
         action: "integration.etimeoffice.credentials_saved",
         entityType: "integration",
         entityId: session.tenantId,
+        after: { provider },
         ...clientMetaFromHeaders(req.headers),
       });
     });
@@ -113,22 +120,36 @@ export async function PATCH(req: NextRequest) {
     if (new Set(ids).size !== ids.length) {
       return NextResponse.json({ error: "One CRM user is chosen for two employee codes." }, { status: 400 });
     }
+    const provider = providerOf(req);
+    const otherProvider: EtimeProvider = provider === "etimeoffice" ? "etimeoffice_2" : "etimeoffice";
     const saved = await withTenant(session.tenantId, async (tx) => {
-      const cfg = await getEtimeConfig(tx, session.tenantId);
-      if (!cfg) return false;
-      await saveEtimeConfig(tx, session.tenantId, { ...cfg, map: { ...cfg.map, ...Object.fromEntries(chosen) } });
+      const cfg = await getEtimeConfig(tx, session.tenantId, provider);
+      if (!cfg) return { missing: true as const };
+      // One person, one machine: matched on both, each fetch would overwrite the other's punches.
+      const other = await getEtimeConfig(tx, session.tenantId, otherProvider);
+      if (other) {
+        const everyone = await loadPeople(tx, session.tenantId);
+        const theirs = peopleFor(otherProvider, everyone);
+        const taken = new Set((other.employees ?? []).map((e) => resolveUser(e.code, other.map, theirs)).filter(Boolean));
+        const clash = everyone.find((p) => ids.includes(p.id) && taken.has(p.id));
+        if (clash) return { clash: clash.name };
+      }
+      await saveEtimeConfig(tx, session.tenantId, { ...cfg, map: { ...cfg.map, ...Object.fromEntries(chosen) } }, provider);
       await recordAudit(tx, {
         tenantId: session.tenantId,
         actorUserId: session.userId,
         action: "integration.etimeoffice.matching_saved",
         entityType: "integration",
         entityId: session.tenantId,
-        after: { codes: chosen.length },
+        after: { codes: chosen.length, provider },
         ...clientMetaFromHeaders(req.headers),
       });
-      return true;
+      return { ok: true as const };
     });
-    if (!saved) return NextResponse.json({ error: "Connect eTimeOffice first." }, { status: 400 });
+    if ("missing" in saved) return NextResponse.json({ error: "Connect eTimeOffice first." }, { status: 400 });
+    if ("clash" in saved) {
+      return NextResponse.json({ error: `${saved.clash} is already matched on the other office's machine. Set that one to "Ignore this employee" first.` }, { status: 400 });
+    }
     return NextResponse.json({ ok: true });
   } catch (err) {
     return handleApiError(err);
@@ -153,7 +174,7 @@ export async function POST(req: NextRequest) {
       }
     }
     try {
-      return NextResponse.json({ ok: true, ...(await syncEtimeoffice(session.tenantId, from ?? to, to ?? from)) });
+      return NextResponse.json({ ok: true, ...(await syncEtimeoffice(session.tenantId, from ?? to, to ?? from, providerOf(req))) });
     } catch (e) {
       return NextResponse.json({ error: (e as Error).message }, { status: 400 });
     }
@@ -167,13 +188,14 @@ export async function DELETE(req: NextRequest) {
     const session = await requireSession();
     requireCap(session.roles, "settings.users", session.permissions);
     await withTenant(session.tenantId, async (tx) => {
-      await disconnectEtime(tx, session.tenantId);
+      await disconnectEtime(tx, session.tenantId, providerOf(req));
       await recordAudit(tx, {
         tenantId: session.tenantId,
         actorUserId: session.userId,
         action: "integration.etimeoffice.disconnected",
         entityType: "integration",
         entityId: session.tenantId,
+        after: { provider: providerOf(req) },
         ...clientMetaFromHeaders(req.headers),
       });
     });

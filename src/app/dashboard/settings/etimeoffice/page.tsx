@@ -22,7 +22,16 @@ export default async function EtimeofficeSettingsPage() {
         Punch in and punch out times from eTimeOffice appear in CRM Attendance for each employee. The CRM only reads from eTimeOffice.
       </p>
       {allowed ? (
-        <EtimeofficeCard />
+        <>
+          <h2 className="text-lg font-semibold pt-2">Main office</h2>
+          <EtimeofficeCard />
+          <h2 className="text-lg font-semibold pt-4">Second office</h2>
+          <p className="text-sm text-muted-foreground">
+            For an office with its own punch machine and its own eTimeOffice sign-in. Add each of its people as a CRM user first, then
+            match them below.
+          </p>
+          <EtimeofficeCard office={2} />
+        </>
       ) : (
         <div className="card-surface p-6 text-sm text-muted-foreground">Only the firm&apos;s owner or an admin can set this up.</div>
       )}

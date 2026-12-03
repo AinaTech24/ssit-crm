@@ -18,7 +18,7 @@ import { loadAttendancePolicy } from "@/lib/attendance/settings";
 import { buildReportRow, pickColumns, reportTotals, type ReportEntry, type ReportRow } from "@/lib/attendance/report";
 import { reportPdf, reportXlsx } from "@/lib/attendance/report-files";
 import { getEtimeConfig } from "@/lib/integrations/etimeoffice";
-import { codeKey, resolveUser } from "@/lib/integrations/etimeoffice-parse";
+import { codeKey, resolveUser, peopleFor } from "@/lib/integrations/etimeoffice-parse";
 import { istDay } from "@/lib/dates/ist";
 
 export const dynamic = "force-dynamic";
@@ -87,6 +87,7 @@ export async function GET(req: NextRequest) {
         holidays: holidays.rows as Array<{ day: string; name: string }>,
         policy: await loadAttendancePolicy(tx, session.tenantId),
         etime: await getEtimeConfig(tx, session.tenantId),
+        etime2: await getEtimeConfig(tx, session.tenantId, "etimeoffice_2"),
         firm: String((firm.rows[0] as { display_name?: string } | undefined)?.display_name ?? "Attendance"),
       };
     });
@@ -95,9 +96,11 @@ export async function GET(req: NextRequest) {
     // Employee code: the one on the user record, otherwise the one matched on the eTimeOffice page.
     const matched = new Map<string, string>();
     const crm = data.list.map((p) => ({ id: p.id, name: p.name ?? "", employeeCode: p.employee_code }));
-    for (const e of data.etime?.employees ?? []) {
-      const id = resolveUser(e.code, data.etime?.map ?? {}, crm);
-      if (id && codeKey(e.code)) matched.set(id, e.code);
+    for (const [provider, cfg] of [["etimeoffice", data.etime], ["etimeoffice_2", data.etime2]] as const) {
+      for (const e of cfg?.employees ?? []) {
+        const id = resolveUser(e.code, cfg?.map ?? {}, peopleFor(provider, crm));
+        if (id && codeKey(e.code)) matched.set(id, e.code);
+      }
     }
     const byDay = new Map(data.entries.map((e) => [`${e.employee_user_id}|${e.day}`, e]));
     const holidayOn = new Map(data.holidays.map((h) => [h.day, h.name]));

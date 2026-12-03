@@ -21,10 +21,12 @@ type Status =
       employees: Employee[];
     };
 
-const URL_ = "/api/settings/integrations/etimeoffice";
+const BASE_URL = "/api/settings/integrations/etimeoffice";
 const IGNORE = "ignore";
 
-export function EtimeofficeCard() {
+/** `office` 2 is the second office: its own punch machine and its own eTimeOffice sign-in. */
+export function EtimeofficeCard({ office = 1 }: { office?: 1 | 2 }) {
+  const URL_ = office === 2 ? `${BASE_URL}?office=2` : BASE_URL;
   const toast = useToast();
   const [status, setStatus] = useState<Status | null>(null);
   const [corporateId, setCorporateId] = useState("");
@@ -49,7 +51,7 @@ export function EtimeofficeCard() {
       setAllowClock(s.allowCrmClock);
       setChoice(Object.fromEntries(s.employees.map((e) => [e.code, e.ignored ? IGNORE : (e.userId ?? e.suggestedUserId ?? "")])));
     }
-  }, []);
+  }, [URL_]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -137,13 +139,15 @@ export function EtimeofficeCard() {
             </button>
           </div>
         </label>
-        <label className="flex items-start gap-2 text-sm cursor-pointer">
-          <input type="checkbox" className="size-4 rounded mt-0.5" checked={allowClock} onChange={(e) => setAllowClock(e.target.checked)} />
-          <span>
-            Let staff clock in / out in the CRM when away from the office
-            <span className="block text-xs text-muted-foreground">Once each per day. Machine punches the same day are combined with it.</span>
-          </span>
-        </label>
+        {office === 1 && (
+          <label className="flex items-start gap-2 text-sm cursor-pointer">
+            <input type="checkbox" className="size-4 rounded mt-0.5" checked={allowClock} onChange={(e) => setAllowClock(e.target.checked)} />
+            <span>
+              Let staff clock in / out in the CRM when away from the office
+              <span className="block text-xs text-muted-foreground">Once each per day. Machine punches the same day are combined with it.</span>
+            </span>
+          </label>
+        )}
         <div className="flex gap-2 flex-wrap">
           <button
             type="button"
@@ -172,7 +176,8 @@ export function EtimeofficeCard() {
             <div>
               <h2 className="font-semibold">2. Match employees</h2>
               <p className="text-xs text-muted-foreground">
-                Choose the CRM user for each eTimeOffice employee. Likely matches by name are filled in - check them, then save.
+                Choose the CRM user for each eTimeOffice employee. Likely matches by name are filled in - check them, then save. Only
+                employees matched to a CRM user are tracked; everyone else on the machine is skipped.
               </p>
             </div>
             {status.employees.length === 0 ? (
