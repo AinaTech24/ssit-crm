@@ -134,8 +134,13 @@ export async function AmcMeetingsView({
                   </td>
                   <td className="px-3 py-2 text-muted-foreground">{m.attendees || "—"}</td>
                   <td className="px-3 py-2 text-muted-foreground">{m.collaborator_names || "—"}</td>
-                  <td className="px-3 py-2 max-w-xs whitespace-pre-wrap">{m.notes || "—"}</td>
-                  <td className="px-3 py-2 max-w-xs whitespace-pre-wrap">{m.follow_up || "—"}</td>
+                  {/* Wrap on an inner div: .table-scroll forces nowrap on the cell itself. */}
+                  <td className="px-3 py-2">
+                    <div className="w-max max-w-xs whitespace-pre-wrap break-words">{m.notes || "—"}</div>
+                  </td>
+                  <td className="px-3 py-2">
+                    <div className="w-max max-w-xs whitespace-pre-wrap break-words">{m.follow_up || "—"}</div>
+                  </td>
                   <td className="px-3 py-2 text-muted-foreground">{m.author_name || "—"}</td>
                 </tr>
               ))}
