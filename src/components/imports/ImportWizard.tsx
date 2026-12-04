@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ChevronLeft, FileSpreadsheet, Upload, Loader2, Check, AlertCircle } from "lucide-react";
 import { SelectField } from "@/components/ui/SelectField";
+import { IMPORT_MAX_ROWS } from "@/lib/imports/rows";
 
 /**
  * Reusable import wizard for any entity. Used by Investors, Leads, Transactions.
@@ -57,9 +58,10 @@ export function ImportWizard({
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch(parseUrl, { method: "POST", body: fd });
-      const j = await res.json();
-      if (!res.ok) {
-        setErr(j.error ?? "Parse failed");
+      // A proxy error or timeout answers with HTML, not JSON — still say something.
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j) {
+        setErr(j?.error ?? "Parse failed");
         return;
       }
       setParsed(j);
@@ -80,9 +82,9 @@ export function ImportWizard({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ mapping, rows: parsed.rows, ...(welcomePrompt ? { sendWelcome } : {}) }),
       });
-      const j = await res.json();
-      if (!res.ok) {
-        setErr(j.error ?? "Commit failed");
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j) {
+        setErr(j?.error ?? "Commit failed");
         return;
       }
       setCommitResult(j);
@@ -108,7 +110,7 @@ export function ImportWizard({
 
       <h1 className="text-2xl font-bold tracking-tight">Import {entityLabel} from Excel</h1>
       <p className="text-sm text-muted-foreground">
-        Upload a .xlsx or .csv file. Max 5,000 rows, 10MB. We auto-detect known column names.
+        Upload a .xlsx or .csv file. Max {IMPORT_MAX_ROWS.toLocaleString("en-IN")} rows, 10MB. We auto-detect known column names.
       </p>
 
       <ol className="flex items-center gap-4 text-xs">

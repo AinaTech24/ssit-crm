@@ -50,6 +50,10 @@ const nextConfig: NextConfig = {
     // multipart/form-data" failure. Uploads are gated behind an authed,
     // capability-checked route, so the larger ceiling isn't a DoS surface.
     serverActions: { bodySizeLimit: "50mb" },
+    // Every API request passes through middleware, which silently truncates
+    // bodies over 10mb by default. An import commit posts the whole sheet as
+    // JSON: 5,000 rows of a wide insurance sheet is well past that.
+    middlewareClientMaxBodySize: "25mb",
     // Scale the build's static-analysis workers to available memory instead of
     // spawning one per CPU — prevents the page-data collection phase from
     // OOM-killing a worker on memory-constrained machines. Build-time only.

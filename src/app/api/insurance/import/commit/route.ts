@@ -18,10 +18,11 @@ import { require as requireCap } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { localDay } from "@/lib/dates/ist";
+import { IMPORT_MAX_ROWS, importRowError, toSheetRows } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
-const Body = z.object({ mapping: z.record(z.string(), z.string()), rows: z.array(z.record(z.string(), z.any())) });
+const Body = z.object({ mapping: z.record(z.string(), z.string()), rows: z.array(z.record(z.string(), z.any())).max(IMPORT_MAX_ROWS) });
 
 const POLICY_TYPES = ["term", "ulip", "endowment", "money_back", "health", "critical_illness", "personal_accident", "motor", "travel", "home", "life_other", "general_other"];
 const FREQS = ["single", "annual", "semi_annual", "quarterly", "monthly"];
@@ -113,14 +114,7 @@ export async function POST(req: NextRequest) {
         const planName = pick(row, reverse.planName);
         if (!pan || !insurer || !planName) { errors.push({ rowIndex: i, error: "missing PAN, insurer, or plan" }); continue; }
 
-        const inv = (await tx.execute(sql`SELECT id FROM investors WHERE tenant_id = ${session.tenantId}::uuid AND pan = ${pan} LIMIT 1`)).rows[0] as any;
-        if (!inv) { errors.push({ rowIndex: i, error: `no client with PAN ${pan}` }); continue; }
-
         const policyNumber = pick(row, reverse.policyNumber) || null;
-        if (policyNumber) {
-          const dup = (await tx.execute(sql`SELECT 1 FROM insurance_policies WHERE tenant_id = ${session.tenantId}::uuid AND policy_number = ${policyNumber} LIMIT 1`)).rows[0];
-          if (dup) { skipped++; continue; }
-        }
 
         // Category-specific + cross-category extras land in the details JSONB.
         const detailKeys = [
@@ -166,28 +160,39 @@ export async function POST(req: NextRequest) {
         }
 
         try {
-          await tx.execute(sql`
-            INSERT INTO insurance_policies (
-              id, tenant_id, branch_id, investor_id, policy_number, insurer, plan_name, policy_type,
-              sum_assured, annual_premium, commission_paisa, premium_frequency,
-              premium_paying_term_years, policy_term_years, lives_covered,
-              policy_start_date, maturity_date, next_premium_due_date,
-              nominee_name, nominee_relation, nominee_share, remarks, details,
-              status, sold_by_user_id, sold_at, created_at, updated_at
-            ) VALUES (
-              ${uuid()}, ${session.tenantId}, ${session.branchId ?? null}, ${inv.id}::uuid, ${policyNumber}, ${insurer}, ${planName},
-              ${normType(pick(row, reverse.policyType))},
-              ${numOrNull(pick(row, reverse.sumAssured))}, ${numOrNull(pick(row, reverse.annualPremium))}, ${numOrNull(pick(row, reverse.commission))},
-              ${normFreq(pick(row, reverse.premiumFrequency))},
-              ${intOrNull(pick(row, reverse.premiumPayingTermYears))}, ${intOrNull(pick(row, reverse.policyTermYears))}, ${intOrNull(pick(row, reverse.livesCovered)) ?? 1},
-              ${dateOrNull(pick(row, reverse.policyStartDate))}, ${dateOrNull(pick(row, reverse.maturityDate))}, ${dateOrNull(pick(row, reverse.nextPremiumDueDate))},
-              ${pick(row, reverse.nomineeName) || null}, ${pick(row, reverse.nomineeRelation) || null}, ${intOrNull(pick(row, reverse.nomineeShare)) ?? 100},
-              ${pick(row, reverse.remarks) || null}, ${JSON.stringify(details)}::jsonb,
-              ${normStatus(pick(row, reverse.status))}, ${session.userId}::uuid, now(), now(), now()
-            )`);
-          inserted++;
-        } catch (err: any) {
-          errors.push({ rowIndex: i, error: String(err?.message ?? "insert failed").slice(0, 160) });
+          // Its own savepoint: one bad row must not undo the whole upload.
+          await tx.transaction(async (sp) => {
+            const inv = (await sp.execute(sql`SELECT id FROM investors WHERE tenant_id = ${session.tenantId}::uuid AND pan = ${pan} LIMIT 1`)).rows[0] as any;
+            if (!inv) { errors.push({ rowIndex: i, error: `no client with PAN ${pan}` }); return; }
+
+            if (policyNumber) {
+              const dup = (await sp.execute(sql`SELECT 1 FROM insurance_policies WHERE tenant_id = ${session.tenantId}::uuid AND policy_number = ${policyNumber} LIMIT 1`)).rows[0];
+              if (dup) { skipped++; return; }
+            }
+
+            await sp.execute(sql`
+              INSERT INTO insurance_policies (
+                id, tenant_id, branch_id, investor_id, policy_number, insurer, plan_name, policy_type,
+                sum_assured, annual_premium, commission_paisa, premium_frequency,
+                premium_paying_term_years, policy_term_years, lives_covered,
+                policy_start_date, maturity_date, next_premium_due_date,
+                nominee_name, nominee_relation, nominee_share, remarks, details,
+                status, sold_by_user_id, sold_at, created_at, updated_at
+              ) VALUES (
+                ${uuid()}, ${session.tenantId}, ${session.branchId ?? null}, ${inv.id}::uuid, ${policyNumber}, ${insurer}, ${planName},
+                ${normType(pick(row, reverse.policyType))},
+                ${numOrNull(pick(row, reverse.sumAssured))}, ${numOrNull(pick(row, reverse.annualPremium))}, ${numOrNull(pick(row, reverse.commission))},
+                ${normFreq(pick(row, reverse.premiumFrequency))},
+                ${intOrNull(pick(row, reverse.premiumPayingTermYears))}, ${intOrNull(pick(row, reverse.policyTermYears))}, ${intOrNull(pick(row, reverse.livesCovered)) ?? 1},
+                ${dateOrNull(pick(row, reverse.policyStartDate))}, ${dateOrNull(pick(row, reverse.maturityDate))}, ${dateOrNull(pick(row, reverse.nextPremiumDueDate))},
+                ${pick(row, reverse.nomineeName) || null}, ${pick(row, reverse.nomineeRelation) || null}, ${intOrNull(pick(row, reverse.nomineeShare)) ?? 100},
+                ${pick(row, reverse.remarks) || null}, ${JSON.stringify(details)}::jsonb,
+                ${normStatus(pick(row, reverse.status))}, ${session.userId}::uuid, now(), now(), now()
+              )`);
+            inserted++;
+          });
+        } catch (err) {
+          errors.push({ rowIndex: i, error: importRowError(err) });
         }
       }
       await recordAudit(tx, {
@@ -197,7 +202,7 @@ export async function POST(req: NextRequest) {
       });
     });
 
-    return NextResponse.json({ inserted, skipped, errored: errors.length, errors: errors.slice(0, 50) });
+    return NextResponse.json({ inserted, skipped, errored: errors.length, errors: toSheetRows(errors.slice(0, 50)) });
   } catch (err: any) {
     return handleApiError(err);
   }

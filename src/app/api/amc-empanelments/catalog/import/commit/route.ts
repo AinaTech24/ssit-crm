@@ -18,12 +18,13 @@ import { requireAny } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { amcCodeFromName, normaliseAmcName } from "@/lib/amc/standard-list";
+import { IMPORT_MAX_ROWS, importRowError, toSheetRows } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
 const Body = z.object({
   mapping: z.record(z.string(), z.string()),
-  rows: z.array(z.record(z.string(), z.any())).max(2000),
+  rows: z.array(z.record(z.string(), z.any())).max(IMPORT_MAX_ROWS),
 });
 
 export async function POST(req: NextRequest) {
@@ -80,15 +81,18 @@ export async function POST(req: NextRequest) {
         // Two different names can derive the same code; keep the first, suffix the rest.
         for (let n = 2; seenCodes.has(code); n++) code = `${(suppliedCode || amcCodeFromName(name)).slice(0, 36)}_${n}`;
         try {
-          await tx.execute(sql`
-            INSERT INTO amc_master (id, tenant_id, code, name, is_active, created_at, updated_at)
-            VALUES (gen_random_uuid(), ${session.tenantId}::uuid, ${code}, ${name}, true, now(), now())
-          `);
+          // Its own savepoint: one bad row must not undo the whole upload.
+          await tx.transaction(async (sp) => {
+            await sp.execute(sql`
+              INSERT INTO amc_master (id, tenant_id, code, name, is_active, created_at, updated_at)
+              VALUES (gen_random_uuid(), ${session.tenantId}::uuid, ${code}, ${name}, true, now(), now())
+            `);
+          });
           seenNames.add(key);
           seenCodes.add(code);
           inserted++;
-        } catch (err: any) {
-          errors.push({ rowIndex: i, error: String(err?.message ?? "insert failed") });
+        } catch (err) {
+          errors.push({ rowIndex: i, error: importRowError(err) });
         }
       }
 
@@ -105,7 +109,12 @@ export async function POST(req: NextRequest) {
       return { inserted, skipped, errors };
     });
 
-    return NextResponse.json(result);
+    return NextResponse.json({
+      inserted: result.inserted,
+      skipped: result.skipped,
+      errored: result.errors.length,
+      errors: toSheetRows(result.errors),
+    });
   } catch (err: any) {
     return handleApiError(err);
   }

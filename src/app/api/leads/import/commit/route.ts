@@ -15,15 +15,15 @@ import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { scoreFields } from "@/lib/leads/score";
 import { loadCustomFieldDefs, sanitizeCustomFields } from "@/lib/custom-fields/values";
 import { localDay } from "@/lib/dates/ist";
+import { IMPORT_MAX_ROWS, importRowError, toSheetRows } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
 const Body = z.object({
   mapping: z.record(z.string(), z.string()),
   // Bound the payload: the import runs as one transaction, so an unbounded
-  // array would hold a write lock + memory for minutes. 10k/upload is well above
-  // a normal book migration; larger imports should be split.
-  rows: z.array(z.record(z.string(), z.any())).max(10000),
+  // array would hold a write lock + memory for minutes. Larger imports are split.
+  rows: z.array(z.record(z.string(), z.any())).max(IMPORT_MAX_ROWS),
   /**
    * Run the new-lead automation for every imported row — the welcome
    * WhatsApp + email the manual create path already triggers.
@@ -143,47 +143,50 @@ export async function POST(req: NextRequest) {
 
         const leadId = uuid();
         try {
-          await tx.execute(sql`
-            INSERT INTO leads (
-              id, tenant_id, branch_id, name, email, phone, alt_phone, alt_email, pan, city, pincode,
-              source, source_campaign, stage, stage_changed_at, score, intended_amount,
-              expected_business_amount, aum_potential, lead_type, interest_products, profile,
-              referred_by_name, next_follow_up_at, tags,
-              lead_score, score_band, scored_at,
-              owner_id, notes, custom_fields, created_at, updated_at
-            )
-            VALUES (
-              ${leadId}, ${session.tenantId}, ${session.branchId ?? null},
-              ${name},
-              ${emailVal},
-              ${phoneVal},
-              ${pick(row, reverse.altPhone) || null},
-              ${pick(row, reverse.altEmail) || null},
-              ${pick(row, reverse.pan).toUpperCase() || null},
-              ${pick(row, reverse.city) || null},
-              ${pick(row, reverse.pincode) || null},
-              ${source}, ${pick(row, reverse.campaignName) || null},
-              ${stage}, now(),
-              ${pick(row, reverse.score) || "0"},
-              ${intendedVal},
-              ${numOrNull(pick(row, reverse.expectedBusinessAmount))},
-              ${aum}, ${leadType},
-              ${interest ? JSON.stringify(interest) : "[]"}::jsonb,
-              ${profile ? JSON.stringify(profile) : "{}"}::jsonb,
-              ${pick(row, reverse.referredByName) || null},
-              ${dateOrNull(pick(row, reverse.nextFollowUpAt))},
-              ${tags ? JSON.stringify(tags) : "[]"}::jsonb,
-              ${sc.leadScore}, ${sc.scoreBand}, now(),
-              ${session.userId},
-              ${pick(row, reverse.notes) || null},
-              ${cfJson}::jsonb,
-              now(), now()
-            )
-          `);
+          // Its own savepoint: one bad row must not undo the whole upload.
+          await tx.transaction(async (sp) => {
+            await sp.execute(sql`
+              INSERT INTO leads (
+                id, tenant_id, branch_id, name, email, phone, alt_phone, alt_email, pan, city, pincode,
+                source, source_campaign, stage, stage_changed_at, score, intended_amount,
+                expected_business_amount, aum_potential, lead_type, interest_products, profile,
+                referred_by_name, next_follow_up_at, tags,
+                lead_score, score_band, scored_at,
+                owner_id, notes, custom_fields, created_at, updated_at
+              )
+              VALUES (
+                ${leadId}, ${session.tenantId}, ${session.branchId ?? null},
+                ${name},
+                ${emailVal},
+                ${phoneVal},
+                ${pick(row, reverse.altPhone) || null},
+                ${pick(row, reverse.altEmail) || null},
+                ${pick(row, reverse.pan).toUpperCase() || null},
+                ${pick(row, reverse.city) || null},
+                ${pick(row, reverse.pincode) || null},
+                ${source}, ${pick(row, reverse.campaignName) || null},
+                ${stage}, now(),
+                ${pick(row, reverse.score) || "0"},
+                ${intendedVal},
+                ${numOrNull(pick(row, reverse.expectedBusinessAmount))},
+                ${aum}, ${leadType},
+                ${interest ? JSON.stringify(interest) : "[]"}::jsonb,
+                ${profile ? JSON.stringify(profile) : "{}"}::jsonb,
+                ${pick(row, reverse.referredByName) || null},
+                ${dateOrNull(pick(row, reverse.nextFollowUpAt))},
+                ${tags ? JSON.stringify(tags) : "[]"}::jsonb,
+                ${sc.leadScore}, ${sc.scoreBand}, now(),
+                ${session.userId},
+                ${pick(row, reverse.notes) || null},
+                ${cfJson}::jsonb,
+                now(), now()
+              )
+            `);
+          });
           inserted++;
           insertedIds.push(leadId);
-        } catch (err: any) {
-          errors.push({ rowIndex: i, error: String(err.message ?? "insert failed") });
+        } catch (err) {
+          errors.push({ rowIndex: i, error: importRowError(err) });
         }
       }
 
@@ -216,7 +219,7 @@ export async function POST(req: NextRequest) {
       });
     });
 
-    return NextResponse.json({ inserted, skipped, errored: errors.length, errors: errors.slice(0, 50) });
+    return NextResponse.json({ inserted, skipped, errored: errors.length, errors: toSheetRows(errors.slice(0, 50)) });
   } catch (err: any) {
     return handleApiError(err);
   }

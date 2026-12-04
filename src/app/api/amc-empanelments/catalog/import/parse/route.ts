@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { requireSession } from "@/lib/auth/session";
 import { requireAny } from "@/lib/auth/rbac";
+import { IMPORT_MAX_ROWS } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
@@ -55,13 +56,16 @@ export async function POST(req: NextRequest) {
 
     const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: "", raw: false });
     if (rows.length === 0) return NextResponse.json({ error: "empty sheet" }, { status: 400 });
-    if (rows.length > 2000) return NextResponse.json({ error: "too many rows (max 2000)" }, { status: 413 });
+    if (rows.length > IMPORT_MAX_ROWS) {
+      return NextResponse.json({ error: `too many rows (max ${IMPORT_MAX_ROWS} per import)` }, { status: 413 });
+    }
 
     return NextResponse.json({
       headers: Object.keys(rows[0]),
       ourFields: OUR_FIELDS,
       suggestedMapping: suggestMapping(Object.keys(rows[0])),
-      rows: rows.slice(0, 200),
+      // Every row: the wizard imports exactly what is returned here.
+      rows,
       total: rows.length,
     });
   } catch (err: any) {

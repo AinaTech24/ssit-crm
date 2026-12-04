@@ -23,12 +23,13 @@ import { requireSession } from "@/lib/auth/session";
 import { require as requireCap, requireAny } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
+import { IMPORT_MAX_ROWS, importRowError, toSheetRows } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
 const Body = z.object({
   mapping: z.record(z.string(), z.string()),
-  rows: z.array(z.record(z.string(), z.any())).max(2000),
+  rows: z.array(z.record(z.string(), z.any())).max(IMPORT_MAX_ROWS),
 });
 
 const VALID_STATUS = new Set(["empanelled", "pending", "terminated"]);
@@ -105,7 +106,8 @@ export async function POST(req: NextRequest) {
         const status = VALID_STATUS.has(statusRaw) ? statusRaw : "empanelled";
 
         try {
-          const res = await tx.execute(sql`
+          // Its own savepoint: one bad row must not undo the whole upload.
+          const res = await tx.transaction(async (sp) => sp.execute(sql`
             INSERT INTO amc_empanelments (
               id, tenant_id, amc_code, amc_name, category, distributor_code,
               empanelment_date, status,
@@ -142,12 +144,12 @@ export async function POST(req: NextRequest) {
               remarks = COALESCE(EXCLUDED.remarks, amc_empanelments.remarks),
               updated_at = now()
             RETURNING (xmax = 0) AS was_insert
-          `);
+          `));
           const wasInsert = (res.rows[0] as { was_insert?: boolean } | undefined)?.was_insert;
           if (wasInsert) inserted++;
           else updated++;
-        } catch (err: any) {
-          errors.push({ rowIndex: i, error: String(err?.message ?? "insert failed") });
+        } catch (err) {
+          errors.push({ rowIndex: i, error: importRowError(err) });
         }
       }
 
@@ -169,7 +171,8 @@ export async function POST(req: NextRequest) {
       // The wizard shows this as "skipped"; here it is the more useful
       // "already on the panel, refreshed from the sheet".
       skipped: result.updated,
-      errors: result.errors,
+      errored: result.errors.length,
+      errors: toSheetRows(result.errors),
     });
   } catch (err: any) {
     return handleApiError(err);

@@ -17,12 +17,13 @@ import { require as requireCap } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { localDay } from "@/lib/dates/ist";
+import { IMPORT_MAX_ROWS, importRowError, toSheetRows } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
 const Body = z.object({
   mapping: z.record(z.string(), z.string()),
-  rows: z.array(z.record(z.string(), z.any())),
+  rows: z.array(z.record(z.string(), z.any())).max(IMPORT_MAX_ROWS),
 });
 
 const VALID_TYPES = new Set([
@@ -120,6 +121,8 @@ export async function POST(req: NextRequest) {
     let inserted = 0;
     let skipped = 0; // duplicate rows already present (idempotent re-import)
     const errors: Array<{ rowIndex: number; error: string }> = [];
+    // Rows that imported but lost their folio details — listed, not counted as errored.
+    const warnings: Array<{ rowIndex: number; error: string }> = [];
     // Highest processed order_date per investor → bump last_transaction_at so
     // dormancy / health / churn signals reflect the freshly-imported activity.
     const lastTxByInvestor = new Map<string, string>();
@@ -143,100 +146,106 @@ export async function POST(req: NextRequest) {
         const orderId = pick(row, (reverse as any).orderId);
 
         try {
-          const invRow = await tx.execute(sql`
-            SELECT id FROM investors WHERE tenant_id = ${session.tenantId} AND pan = ${pan} LIMIT 1
-          `);
-          const investor = (invRow.rows[0] as any) ?? null;
-          if (!investor) {
-            errors.push({ rowIndex: i, error: `no investor with PAN ${pan}` });
-            continue;
-          }
-
-          // ── Upsert the folio so the sheet's FOLIO-level columns (bank,
-          // nominee, invested / current value, XIRR, units, status, SIP flag …)
-          // land on the folio this transaction belongs to. amc_code is part of
-          // the folio key — derive it from the AMC name when the sheet has only
-          // a name. Best-effort: a folio error never aborts the row's txn.
-          try {
-            const amcNameRaw = pick(row, (reverse as any).amcName);
-            const amcCodeF = pick(row, reverse.amcCode) || (amcNameRaw ? amcNameRaw.slice(0, 40) : null);
-            if (folioNumber && amcCodeF) {
-              const fnum = (k: string) => {
-                const n = Number(pick(row, (reverse as any)[k]).replace(/[,₹%\s]/g, ""));
-                return Number.isFinite(n) ? n : null;
-              };
-              const fstr = (k: string) => pick(row, (reverse as any)[k]) || null;
-              const fdetails: Record<string, any> = {};
-              for (const k of ["trnsId", "folioOwner", "holdingMode", "folioStatus", "folioUniqueKey", "sipFlag", "bank", "branch", "bankCity", "ifsc", "lastTransactionDate", "nomineeName", "nomineeRelation", "nomineeAddress", "nomineeCity", "nomineeState", "nomineePincode", "nomineePercent"]) {
-                const v = fstr(k);
-                if (v) fdetails[k] = v;
-              }
-              for (const k of ["investedAmount", "currentValue", "xirr", "totalUnits", "loadFreeUnits", "sipAmount", "dayChangeValue"]) {
-                const v = fnum(k);
-                if (v != null) fdetails[k] = v;
-              }
-              const currentValue = fnum("currentValue");
-              const sd = pick(row, (reverse as any).folioStartDate);
-              const openedRaw = sd ? normaliseDate(sd) : null;
-              const openedAt = openedRaw && /^\d{4}-\d{2}-\d{2}$/.test(openedRaw) ? openedRaw : null;
-              await tx.execute(sql`
-                INSERT INTO folios (id, tenant_id, investor_id, folio_number, amc_code, amc_name, aum, opened_at, details, created_at, updated_at)
-                VALUES (${uuid()}, ${session.tenantId}, ${investor.id}, ${folioNumber}, ${amcCodeF}, ${amcNameRaw || amcCodeF}, ${currentValue ?? 0}, ${openedAt}::date, ${JSON.stringify(fdetails)}::jsonb, now(), now())
-                ON CONFLICT (tenant_id, amc_code, folio_number) DO UPDATE SET
-                  amc_name = EXCLUDED.amc_name,
-                  aum = CASE WHEN EXCLUDED.aum > 0 THEN EXCLUDED.aum ELSE folios.aum END,
-                  opened_at = COALESCE(folios.opened_at, EXCLUDED.opened_at),
-                  details = COALESCE(folios.details, '{}'::jsonb) || EXCLUDED.details,
-                  updated_at = now()
-              `);
+          // Its own savepoint: one bad row must not undo the whole upload.
+          await tx.transaction(async (sp) => {
+            const invRow = await sp.execute(sql`
+              SELECT id FROM investors WHERE tenant_id = ${session.tenantId} AND pan = ${pan} LIMIT 1
+            `);
+            const investor = (invRow.rows[0] as any) ?? null;
+            if (!investor) {
+              errors.push({ rowIndex: i, error: `no investor with PAN ${pan}` });
+              return;
             }
-          } catch (fe: any) {
-            errors.push({ rowIndex: i, error: `folio upsert: ${String(fe?.message ?? "failed").slice(0, 120)}` });
-          }
 
-          const dedupKey = dedupKeyFor(orderId, [
-            investor.id, schemeCode ?? schemeName, orderDate, type, amount, units, direction,
-          ]);
-
-          const r = await tx.execute(sql`
-            INSERT INTO transactions (
-              id, tenant_id, investor_id, folio_number, amc_code, scheme_code, scheme_name,
-              type, direction, amount, units, nav, status, reason_code, order_date,
-              order_id, dedup_key, source_feed, created_at, updated_at
-            )
-            VALUES (
-              ${uuid()}, ${session.tenantId}, ${investor.id},
-              ${folioNumber},
-              ${pick(row, reverse.amcCode) || null},
-              ${schemeCode},
-              ${schemeName},
-              ${type}, ${direction},
-              ${amount},
-              ${units},
-              ${parseFloat(pick(row, reverse.nav)) || null},
-              ${status},
-              ${pick(row, reverse.reasonCode) || null},
-              ${orderDate}::date,
-              ${orderId || null},
-              ${dedupKey},
-              ${sourceFeed},
-              now(), now()
-            )
-            ON CONFLICT (tenant_id, dedup_key) DO NOTHING
-            RETURNING id
-          `);
-
-          if ((r as any).rows.length > 0) {
-            inserted++;
-            if (status === "processed") {
-              const prev = lastTxByInvestor.get(investor.id);
-              if (!prev || orderDate > prev) lastTxByInvestor.set(investor.id, orderDate);
+            // ── Upsert the folio so the sheet's FOLIO-level columns (bank,
+            // nominee, invested / current value, XIRR, units, status, SIP flag …)
+            // land on the folio this transaction belongs to. amc_code is part of
+            // the folio key — derive it from the AMC name when the sheet has only
+            // a name. Best-effort: a folio error never aborts the row's txn.
+            try {
+              const amcNameRaw = pick(row, (reverse as any).amcName);
+              const amcCodeF = pick(row, reverse.amcCode) || (amcNameRaw ? amcNameRaw.slice(0, 40) : null);
+              if (folioNumber && amcCodeF) {
+                const fnum = (k: string) => {
+                  const n = Number(pick(row, (reverse as any)[k]).replace(/[,₹%\s]/g, ""));
+                  return Number.isFinite(n) ? n : null;
+                };
+                const fstr = (k: string) => pick(row, (reverse as any)[k]) || null;
+                const fdetails: Record<string, any> = {};
+                for (const k of ["trnsId", "folioOwner", "holdingMode", "folioStatus", "folioUniqueKey", "sipFlag", "bank", "branch", "bankCity", "ifsc", "lastTransactionDate", "nomineeName", "nomineeRelation", "nomineeAddress", "nomineeCity", "nomineeState", "nomineePincode", "nomineePercent"]) {
+                  const v = fstr(k);
+                  if (v) fdetails[k] = v;
+                }
+                for (const k of ["investedAmount", "currentValue", "xirr", "totalUnits", "loadFreeUnits", "sipAmount", "dayChangeValue"]) {
+                  const v = fnum(k);
+                  if (v != null) fdetails[k] = v;
+                }
+                const currentValue = fnum("currentValue");
+                const sd = pick(row, (reverse as any).folioStartDate);
+                const openedRaw = sd ? normaliseDate(sd) : null;
+                const openedAt = openedRaw && /^\d{4}-\d{2}-\d{2}$/.test(openedRaw) ? openedRaw : null;
+                // Nested savepoint: a rejected folio leaves the transaction importable.
+                await sp.transaction(async (folioSp) => {
+                  await folioSp.execute(sql`
+                  INSERT INTO folios (id, tenant_id, investor_id, folio_number, amc_code, amc_name, aum, opened_at, details, created_at, updated_at)
+                  VALUES (${uuid()}, ${session.tenantId}, ${investor.id}, ${folioNumber}, ${amcCodeF}, ${amcNameRaw || amcCodeF}, ${currentValue ?? 0}, ${openedAt}::date, ${JSON.stringify(fdetails)}::jsonb, now(), now())
+                  ON CONFLICT (tenant_id, amc_code, folio_number) DO UPDATE SET
+                    amc_name = EXCLUDED.amc_name,
+                    aum = CASE WHEN EXCLUDED.aum > 0 THEN EXCLUDED.aum ELSE folios.aum END,
+                    opened_at = COALESCE(folios.opened_at, EXCLUDED.opened_at),
+                    details = COALESCE(folios.details, '{}'::jsonb) || EXCLUDED.details,
+                    updated_at = now()
+                `);
+                });
+              }
+            } catch (fe) {
+              warnings.push({ rowIndex: i, error: `folio details not saved: ${importRowError(fe)}` });
             }
-          } else {
-            skipped++; // already imported — idempotent
-          }
-        } catch (err: any) {
-          errors.push({ rowIndex: i, error: String(err.message ?? "insert failed") });
+
+            const dedupKey = dedupKeyFor(orderId, [
+              investor.id, schemeCode ?? schemeName, orderDate, type, amount, units, direction,
+            ]);
+
+            const r = await sp.execute(sql`
+              INSERT INTO transactions (
+                id, tenant_id, investor_id, folio_number, amc_code, scheme_code, scheme_name,
+                type, direction, amount, units, nav, status, reason_code, order_date,
+                order_id, dedup_key, source_feed, created_at, updated_at
+              )
+              VALUES (
+                ${uuid()}, ${session.tenantId}, ${investor.id},
+                ${folioNumber},
+                ${pick(row, reverse.amcCode) || null},
+                ${schemeCode},
+                ${schemeName},
+                ${type}, ${direction},
+                ${amount},
+                ${units},
+                ${parseFloat(pick(row, reverse.nav)) || null},
+                ${status},
+                ${pick(row, reverse.reasonCode) || null},
+                ${orderDate}::date,
+                ${orderId || null},
+                ${dedupKey},
+                ${sourceFeed},
+                now(), now()
+              )
+              ON CONFLICT (tenant_id, dedup_key) DO NOTHING
+              RETURNING id
+            `);
+
+            if ((r as any).rows.length > 0) {
+              inserted++;
+              if (status === "processed") {
+                const prev = lastTxByInvestor.get(investor.id);
+                if (!prev || orderDate > prev) lastTxByInvestor.set(investor.id, orderDate);
+              }
+            } else {
+              skipped++; // already imported — idempotent
+            }
+          });
+        } catch (err) {
+          errors.push({ rowIndex: i, error: importRowError(err) });
         }
       }
 
@@ -261,7 +270,7 @@ export async function POST(req: NextRequest) {
       });
     });
 
-    return NextResponse.json({ inserted, skipped, errored: errors.length, errors: errors.slice(0, 50) });
+    return NextResponse.json({ inserted, skipped, errored: errors.length, errors: toSheetRows([...errors, ...warnings].slice(0, 50)) });
   } catch (err: any) {
     return handleApiError(err);
   }

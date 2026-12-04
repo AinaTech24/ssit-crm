@@ -2,6 +2,7 @@ import { handleApiError } from "@/lib/api/error-handler";
 import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { requireSession } from "@/lib/auth/session";
+import { IMPORT_MAX_ROWS } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
@@ -89,14 +90,17 @@ export async function POST(req: NextRequest) {
 
     const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: "", raw: false });
     if (rows.length === 0) return NextResponse.json({ error: "empty" }, { status: 400 });
-    if (rows.length > 10000) return NextResponse.json({ error: "max 10000 rows" }, { status: 413 });
+    if (rows.length > IMPORT_MAX_ROWS) {
+      return NextResponse.json({ error: `too many rows (max ${IMPORT_MAX_ROWS} per import)` }, { status: 413 });
+    }
 
     const headers = Object.keys(rows[0]);
     return NextResponse.json({
       headers,
       ourFields: OUR_FIELDS,
       suggestedMapping: suggestMapping(headers),
-      rows: rows.slice(0, 200),
+      // Every row: the wizard imports exactly what is returned here.
+      rows,
       total: rows.length,
     });
   } catch (err: any) {

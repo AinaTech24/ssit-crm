@@ -2,9 +2,8 @@ import { handleApiError } from "@/lib/api/error-handler";
 /**
  * POST /api/leave-applications/import/commit  { mapping, rows }
  *
- * Writes the mapped rows as leave applications. One transaction, so a sheet
- * either lands or it does not — a half-imported leave register is worse than
- * none, because nobody can tell which half is missing.
+ * Writes the mapped rows as leave applications, in one transaction with a
+ * savepoint per row, so a row the database rejects undoes only itself.
  *
  * Rows that cannot be placed are REPORTED rather than guessed at: an employee
  * name that matches nobody, a date that is not a date, a range that ends before
@@ -22,12 +21,13 @@ import { require as requireCap } from "@/lib/auth/rbac";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { computeDays } from "@/lib/leave/policy";
+import { IMPORT_MAX_ROWS, importRowError, toSheetRows } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
 const Body = z.object({
   mapping: z.record(z.string(), z.string()),
-  rows: z.array(z.record(z.string(), z.any())).max(5000),
+  rows: z.array(z.record(z.string(), z.any())).max(IMPORT_MAX_ROWS),
 });
 
 const VALID_STATUS = new Set(["requested", "approved", "rejected", "cancelled"]);
@@ -152,22 +152,25 @@ export async function POST(req: NextRequest) {
         }
 
         try {
-          await tx.execute(sql`
-            INSERT INTO leave_applications
-              (id, tenant_id, employee_user_id, leave_type, duration, from_date, to_date,
-               no_of_days, reason, status, approver_user_id, decided_at, created_at, updated_at)
-            VALUES (
-              ${uuid()}, ${session.tenantId}::uuid, ${employeeUserId}::uuid,
-              'casual', ${duration}, ${fromDate}::date, ${toDate}::date,
-              ${noOfDays}, ${reason}, ${status},
-              ${status === "approved" || status === "rejected" ? session.userId : null},
-              ${status === "approved" || status === "rejected" ? sql`now()` : null},
-              now(), now()
-            )
-          `);
+          // Its own savepoint: one bad row must not undo the whole upload.
+          await tx.transaction(async (sp) => {
+            await sp.execute(sql`
+              INSERT INTO leave_applications
+                (id, tenant_id, employee_user_id, leave_type, duration, from_date, to_date,
+                 no_of_days, reason, status, approver_user_id, decided_at, created_at, updated_at)
+              VALUES (
+                ${uuid()}, ${session.tenantId}::uuid, ${employeeUserId}::uuid,
+                'casual', ${duration}, ${fromDate}::date, ${toDate}::date,
+                ${noOfDays}, ${reason}, ${status},
+                ${status === "approved" || status === "rejected" ? session.userId : null},
+                ${status === "approved" || status === "rejected" ? sql`now()` : null},
+                now(), now()
+              )
+            `);
+          });
           inserted++;
-        } catch (err: any) {
-          errors.push({ rowIndex: i, error: String(err?.message ?? "insert failed") });
+        } catch (err) {
+          errors.push({ rowIndex: i, error: importRowError(err) });
         }
       }
 
@@ -187,7 +190,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       inserted: result.inserted,
       skipped: 0,
-      errors: result.errors,
+      errored: result.errors.length,
+      errors: toSheetRows(result.errors),
     });
   } catch (err: any) {
     return handleApiError(err);

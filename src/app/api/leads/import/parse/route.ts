@@ -1,7 +1,7 @@
 import { handleApiError } from "@/lib/api/error-handler";
 /**
  * POST /api/leads/import/parse  multipart/form-data: file=<xlsx|csv>
- * Returns parsed headers + suggested mapping + first 200 rows for preview.
+ * Returns parsed headers + suggested mapping + every row (the wizard commits what is returned).
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -11,6 +11,7 @@ import { withTenant } from "@/db/client";
 import { requireSession } from "@/lib/auth/session";
 import { require as requireCap, requireAny } from "@/lib/auth/rbac";
 import { customFieldDefs } from "@/db/schema";
+import { IMPORT_MAX_ROWS } from "@/lib/imports/rows";
 
 export const dynamic = "force-dynamic";
 
@@ -103,7 +104,9 @@ export async function POST(req: NextRequest) {
 
     const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: "", raw: false });
     if (rows.length === 0) return NextResponse.json({ error: "empty sheet" }, { status: 400 });
-    if (rows.length > 5000) return NextResponse.json({ error: "too many rows (max 5000)" }, { status: 413 });
+    if (rows.length > IMPORT_MAX_ROWS) {
+      return NextResponse.json({ error: `too many rows (max ${IMPORT_MAX_ROWS} per import)` }, { status: 413 });
+    }
 
     const headers = Object.keys(rows[0]);
 
@@ -121,7 +124,8 @@ export async function POST(req: NextRequest) {
       headers,
       ourFields,
       suggestedMapping: suggestMapping(headers),
-      rows: rows.slice(0, 200),
+      // Every row: the wizard imports exactly what is returned here.
+      rows,
       total: rows.length,
     });
   } catch (err: any) {
