@@ -1,8 +1,7 @@
 import { handleApiError } from "@/lib/api/error-handler";
 /**
  * DELETE /api/announcements/[id]/attachments/[attId] — soft-delete an
- * announcement attachment and remove the S3 object. Owner / branch head only,
- * the same gate as posting the notice.
+ * announcement attachment and remove the S3 object. Needs announcement.edit.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -12,7 +11,7 @@ import { requireSession } from "@/lib/auth/session";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { announcementAttachments } from "@/db/schema";
 import { deleteObject } from "@/lib/storage/s3";
-import { isAnnouncementManager as isManager } from "@/lib/announcements/access";
+import { require as requireCap } from "@/lib/auth/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -20,12 +19,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   const { id, attId } = await params;
   try {
     const session = await requireSession();
-    if (!isManager(session.roles)) {
-      return NextResponse.json(
-        { error: "only owners / branch heads can remove an announcement's files" },
-        { status: 403 }
-      );
-    }
+    requireCap(session.roles, "announcement.edit", session.permissions);
     const clientMeta = clientMetaFromHeaders(req.headers);
 
     const outcome = await withTenant(session.tenantId, async (tx) => {

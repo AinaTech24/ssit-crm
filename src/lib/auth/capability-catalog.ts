@@ -145,6 +145,8 @@ export const CAPABILITY_CATALOG: Record<Capability, CapabilityMeta> = {
     label: "Client gifting & engagement",
     hint: "Run the gifting programme: log, schedule and mark gifts delivered for clients.",
   },
+  "announcement.add": { group: "Team & Office", label: "Announcements — add", hint: "Post a new notice to the team, with files" },
+  "announcement.edit": { group: "Team & Office", label: "Announcements — edit / delete", hint: "See every notice including drafts; change, publish, pin or delete it" },
   "complaint.manage": { group: "Tasks & Service", label: "Manage complaints" },
 
   // ── Documents & Onboarding ──────────────────────────────────────────────

@@ -177,6 +177,8 @@ export type Capability =
   | "amc_empanelment.add"
   | "amc_meeting.view"
   | "amc_meeting.add"
+  | "announcement.add"
+  | "announcement.edit"
   | "content_library.view"
   | "content_library.add"
   | "content_library.edit"
@@ -424,6 +426,11 @@ const MATRIX: Record<Capability, Role[]> = {
   "amc_meeting.view": ["branch_head", "ria", "ra_research", "rm"],
   // Recording or deleting an AMC meeting / note: RMs only (see above).
   "amc_meeting.add": ["rm"],
+  // Team notice board. Everyone reads the notices aimed at them; posting and
+  // changing them are owner / branch head by default, and each can be ticked for
+  // any one person on the employee record. Edit covers publish, pin and delete.
+  "announcement.add": ["branch_head"],
+  "announcement.edit": ["branch_head"],
   // Equitywala Content Library — three separate levels so an owner can hand out
   // exactly one of them. View: browse, co-brand, download and send the firm's
   // creatives (everyone on staff, as before — the page was not gated at all).

@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * AnnouncementBoard — renders the notice list + (for managers) a composer and
- * per-card manage actions (pin / edit / publish / delete). Posts to /api/announcements.
+ * AnnouncementBoard — renders the notice list, a composer for whoever may add,
+ * and per-card manage actions (pin / edit / publish / delete) for whoever may
+ * edit. Posts to /api/announcements.
  */
 
 import { useState } from "react";
@@ -44,12 +45,17 @@ export function AnnouncementBoard({
   rows,
   branches = [],
   desks = [],
-  isManager,
+  canAdd,
+  canEdit,
+  runsBoard,
 }: {
   rows: Row[];
   branches?: Row[];
   desks?: Row[];
-  isManager: boolean;
+  canAdd: boolean;
+  canEdit: boolean;
+  /** Owner / branch head: no "mark as read" buttons of their own. */
+  runsBoard: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -119,7 +125,7 @@ export function AnnouncementBoard({
 
   return (
     <div className="space-y-4">
-      {isManager && (
+      {canAdd && (
         <div className="flex justify-end">
           <button
             onClick={() => setCompose(true)}
@@ -134,7 +140,7 @@ export function AnnouncementBoard({
         <div className="card-surface p-12 text-center text-sm text-muted-foreground">
           <Megaphone className="size-8 mx-auto text-muted-foreground/50" />
           <div className="mt-2 font-medium">No announcements.</div>
-          {isManager && <p className="mt-1 text-xs">Use “Post announcement” to share a notice with your team.</p>}
+          {canAdd && <p className="mt-1 text-xs">Use “Post announcement” to share a notice with your team.</p>}
         </div>
       ) : (
         <div className="space-y-3">
@@ -198,7 +204,7 @@ export function AnnouncementBoard({
                       ) : null}
                     </div>
 
-                    {!isManager && (
+                    {!runsBoard && r.addressed_to_me && (
                       <div className="mt-3">
                         {r.requires_ack ? (
                           r.is_acknowledged ? (
@@ -240,7 +246,7 @@ export function AnnouncementBoard({
                       </div>
                     )}
 
-                    {isManager && (
+                    {canEdit && (
                       <div className="mt-3 flex flex-wrap items-center gap-1.5">
                         <span className="chip text-[10px] bg-slate-50 text-slate-600 inline-flex items-center gap-0.5">
                           <Eye className="size-3" /> {r.read_count ?? 0} read
@@ -261,7 +267,7 @@ export function AnnouncementBoard({
                       </div>
                     )}
                   </div>
-                  {isManager && (
+                  {canEdit && (
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => togglePublish(r)}
@@ -319,6 +325,7 @@ export function AnnouncementBoard({
       {(compose || editingRow) && (
         <Composer
           row={editingRow}
+          canDraft={canEdit}
           branches={branches}
           desks={desks}
           onClose={() => {
@@ -338,12 +345,15 @@ export function AnnouncementBoard({
 
 function Composer({
   row,
+  canDraft,
   branches = [],
   desks = [],
   onClose,
   onSaved,
 }: {
   row?: Row | null;
+  /** Drafts are only reachable by someone who may edit. */
+  canDraft: boolean;
   branches?: Row[];
   desks?: Row[];
   onClose: () => void;
@@ -619,13 +629,15 @@ function Composer({
             )
           ) : (
             <>
-              <button
-                onClick={() => save(false)}
-                disabled={busy}
-                className="btn-secondary text-xs"
-              >
-                Save as Draft
-              </button>
+              {canDraft && (
+                <button
+                  onClick={() => save(false)}
+                  disabled={busy}
+                  className="btn-secondary text-xs"
+                >
+                  Save as Draft
+                </button>
+              )}
               <button
                 onClick={() => save(true)}
                 disabled={busy}

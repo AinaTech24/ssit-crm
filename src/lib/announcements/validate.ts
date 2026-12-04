@@ -3,7 +3,7 @@
  *
  *  - audienceRolesSchema: target roles must be real tenant roles.
  *  - checkBranchTarget:   a branch target must belong to the tenant, and a
- *    non-owner manager (branch_head) may only target their own branch.
+ *    non-owner poster may only target their own branch.
  */
 
 import { and, eq } from "drizzle-orm";
@@ -25,7 +25,7 @@ export const audienceRolesSchema = z
 /**
  * Enforce branch-targeting rules. Returns an error message, or null if OK.
  *   - any branchId must belong to THIS tenant;
- *   - a non-owner manager (branch_head) may only target their own branch
+ *   - anyone but the owner may only target their own branch
  *     (firm-wide `null` is still allowed).
  */
 export async function checkBranchTarget(
@@ -35,7 +35,7 @@ export async function checkBranchTarget(
   if (!opts.branchId) return null; // firm-wide
   const isOwner = opts.roles.includes("owner");
   if (!isOwner && opts.branchId !== opts.ownBranchId) {
-    return "branch heads can only post to their own branch or firm-wide";
+    return "you can only post to your own branch or firm-wide";
   }
   const [br] = await tx
     .select({ id: branches.id })
@@ -63,7 +63,7 @@ export async function checkDeskTarget(
   if (!d) return "sub-branch not found in this firm";
   const isOwner = opts.roles.includes("owner");
   if (!isOwner && d.branchId && d.branchId !== opts.ownBranchId) {
-    return "branch heads can only post to sub-branches in their own branch";
+    return "you can only post to sub-branches in your own branch";
   }
   return null;
 }

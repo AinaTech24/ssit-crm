@@ -7,8 +7,8 @@ import { handleApiError } from "@/lib/api/error-handler";
  *        single `file` or a repeated `files` field, so one picker handles both.
  *
  * Reading follows the notice: anyone the announcement is addressed to may list
- * and download its files (see lib/announcements/access.ts). Attaching is
- * owner / branch-head work, the same gate as posting the notice itself.
+ * and download its files (see lib/announcements/access.ts). Attaching needs
+ * announcement.edit, or announcement.add on a notice you posted yourself.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -17,9 +17,10 @@ import { withTenant } from "@/db/client";
 import { requireSession } from "@/lib/auth/session";
 import { assertActiveLicense } from "@/lib/auth/license";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
-import { announcementAttachments, users } from "@/db/schema";
+import { announcementAttachments, announcements, users } from "@/db/schema";
 import { putObject } from "@/lib/storage/s3";
-import { canViewAnnouncement, isAnnouncementManager as isManager } from "@/lib/announcements/access";
+import { requireAny } from "@/lib/auth/rbac";
+import { canEditAnnouncement, canViewAnnouncement } from "@/lib/announcements/access";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -58,12 +59,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { id } = await params;
   try {
     const session = await requireSession();
-    if (!isManager(session.roles)) {
-      return NextResponse.json(
-        { error: "only owners / branch heads can attach files to an announcement" },
-        { status: 403 }
-      );
-    }
+    requireAny(session.roles, ["announcement.add", "announcement.edit"], session.permissions);
+    const editor = canEditAnnouncement(session);
     await assertActiveLicense(session.tenantId, session.roles);
     const clientMeta = clientMetaFromHeaders(req.headers);
 
@@ -102,6 +99,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const outcome = await withTenant(session.tenantId, async (tx) => {
       if (!(await canViewAnnouncement(tx, session, id))) return "not_found" as const;
+      // Add-only: your own notices, not other people's.
+      if (!editor) {
+        const [own] = await tx
+          .select({ createdBy: announcements.createdByUserId })
+          .from(announcements)
+          .where(and(eq(announcements.id, id), eq(announcements.tenantId, session.tenantId)))
+          .limit(1);
+        if (own?.createdBy !== session.userId) return "not_yours" as const;
+      }
 
       for (const st of staged) {
         await putObject(st.storageKey, st.buf, st.file.type || "application/octet-stream");
@@ -134,6 +140,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     });
 
     if (outcome === "not_found") return NextResponse.json({ error: "not found" }, { status: 404 });
+    if (outcome === "not_yours") {
+      return NextResponse.json({ error: "you can only add files to announcements you posted" }, { status: 403 });
+    }
     return NextResponse.json(outcome, { status: 201 });
   } catch (err: any) {
     return handleApiError(err);

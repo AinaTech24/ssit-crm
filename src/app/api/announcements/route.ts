@@ -3,8 +3,8 @@ import { handleApiError } from "@/lib/api/error-handler";
  * Announcements — internal team notice board (Sanchay parity).
  *
  *   GET  /api/announcements           — active notices for the viewer
- *   GET  /api/announcements?manage=1  — all notices (managers; for admin list)
- *   POST /api/announcements           — post a notice (owner / branch_head)
+ *   GET  /api/announcements?manage=1  — all notices (needs announcement.edit)
+ *   POST /api/announcements           — post a notice (needs announcement.add)
  *
  * "Active" = published, not expired, audience role matches, branch matches.
  */
@@ -17,13 +17,12 @@ import { withTenant } from "@/db/client";
 import { requireSession } from "@/lib/auth/session";
 import { recordAudit, clientMetaFromHeaders } from "@/lib/audit";
 import { ANNOUNCEMENT_CATEGORIES, announcements } from "@/db/schema";
-import { audienceUserSql } from "@/lib/announcements/access";
+import { require as requireCap } from "@/lib/auth/rbac";
+import { addressedToSql, audienceUserSql, canEditAnnouncement } from "@/lib/announcements/access";
 import { audienceRolesSchema, checkBranchTarget, checkDeskTarget } from "@/lib/announcements/validate";
 import { notifyAnnouncementPublished } from "@/lib/announcements/notify";
 
 export const dynamic = "force-dynamic";
-
-const isManager = (roles: string[]) => roles.some((r) => ["owner", "branch_head"].includes(r));
 
 const Body = z.object({
   title: z.string().min(2).max(200),
@@ -42,7 +41,7 @@ const Body = z.object({
 export async function GET(req: NextRequest) {
   try {
     const session = await requireSession();
-    const manage = req.nextUrl.searchParams.get("manage") === "1" && isManager(session.roles);
+    const manage = req.nextUrl.searchParams.get("manage") === "1" && canEditAnnouncement(session);
 
     const rows = await withTenant(session.tenantId, async (tx) => {
       if (manage) {
@@ -60,7 +59,6 @@ export async function GET(req: NextRequest) {
         `);
         return r.rows;
       }
-      const rolesJson = JSON.stringify(session.roles);
       const r = await tx.execute(sql`
         SELECT a.id, a.title, a.body, a.category, a.is_pinned, a.requires_ack, a.published_at, a.expires_at,
                u.name AS created_by_name,
@@ -71,23 +69,7 @@ export async function GET(req: NextRequest) {
         LEFT JOIN users u ON u.id = a.created_by_user_id
         LEFT JOIN announcement_reads ar ON ar.announcement_id = a.id AND ar.user_id = ${session.userId}::uuid
         WHERE a.tenant_id = ${session.tenantId}::uuid
-          AND a.published_at IS NOT NULL AND a.published_at <= now()
-          AND (a.expires_at IS NULL OR a.expires_at > now())
-          AND (a.branch_id IS NULL OR a.branch_id = ${session.branchId ?? null})
-          AND ${audienceUserSql(session)}
-          -- Desk scope. Read from the USER ROW rather than the session token,
-          -- like every other desk check, so moving someone to another
-          -- sub-branch changes what they see on the next request instead of
-          -- the next login.
-          AND (
-            a.desk_id IS NULL
-            OR a.desk_id = (SELECT desk_id FROM users WHERE id = ${session.userId}::uuid)
-          )
-          AND (
-            a.audience_roles IS NULL
-            OR jsonb_array_length(a.audience_roles) = 0
-            OR a.audience_roles ?| array(SELECT jsonb_array_elements_text(${rolesJson}::jsonb))
-          )
+          AND ${addressedToSql(session)}
         ORDER BY a.is_pinned DESC, a.published_at DESC
         LIMIT 100
       `);
@@ -102,10 +84,15 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await requireSession();
-    if (!isManager(session.roles)) return NextResponse.json({ error: "only owners / branch heads can post announcements" }, { status: 403 });
+    requireCap(session.roles, "announcement.add", session.permissions);
     const parse = Body.safeParse(await req.json().catch(() => ({})));
     if (!parse.success) return NextResponse.json({ error: "invalid body", issues: parse.error.issues }, { status: 400 });
     const b = parse.data;
+    // A draft is only reachable by someone who may edit, so an add-only person
+    // saving one would lose it.
+    if (!b.publishNow && !canEditAnnouncement(session)) {
+      return NextResponse.json({ error: "saving a draft needs the edit announcements permission" }, { status: 403 });
+    }
     const meta = clientMetaFromHeaders(req.headers);
     const id = uuid();
 
